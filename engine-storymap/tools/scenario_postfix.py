@@ -65,10 +65,13 @@ def gate_callp_select(mjo):
     return (core.rewrite(mjo, repl, {}, {}) if repl else mjo), len(repl), already
 
 
-def postfix_payload(payload, story=None):
+def postfix_payload(payload, story=None, gate=True):
+    """gate=False: only ① ② (staffroll waits / lyric ends — same byte positions, old saves stay valid)."""
     rep = {}
     if 'staffroll.mjo' in payload:
         payload['staffroll.mjo'], r = fix_staffroll(payload['staffroll.mjo']); rep.update(r)
+    if not gate:
+        return rep
     story = story if story is not None else set(CM.model().s)
     gated = {}; total = 0
     for n in sorted(story):
@@ -81,12 +84,12 @@ def postfix_payload(payload, story=None):
     return rep
 
 
-def main(src, dst):
+def main(src, dst, gate=True):
     src, dst = Path(src), Path(dst)
     assert src.resolve() != dst.resolve(), '입력과 출력이 같은 파일'
     arc = core.Arc(src); raw = arc.path.read_bytes()
     before = {e['name']: raw[e['offset']:e['offset'] + e['size']] for e in arc.entries}; payload = dict(before)
-    rep = postfix_payload(payload)
+    rep = postfix_payload(payload, gate=gate)
     data = arc.rebuild(payload); dst.parent.mkdir(parents=True, exist_ok=True); dst.write_bytes(data)
     chk = core.Arc(dst); cr = chk.path.read_bytes(); back = {e['name']: cr[e['offset']:e['offset'] + e['size']] for e in chk.entries}
     assert back == payload and len(back) == len(before)
@@ -98,4 +101,4 @@ def main(src, dst):
 
 if __name__ == '__main__':
     sys.stdout.reconfigure(encoding='utf-8')
-    main(*sys.argv[1:3])
+    main(*sys.argv[1:3], gate='--no-gate' not in sys.argv[3:])

@@ -75,7 +75,7 @@ static Variable* FCVar(uint32_t hash,const Variable*write=nullptr){for(auto&v:fc
   if(!flowFast.value){if(fcNodes.empty())FCLoad();FCMark(id);}if(flowFast.value&&id==fcVisual)flowFast.value=flowWarmStage=1;if(flowFast.value&&id==fcTarget){flowFast.value=flowWarmStage=0;fcVars[0].value=0;flowMark.value=fcPending+1;flowArriveTick=GetTickCount64();fcLoading=false;probeShots=0;FCMark(id);FCCover(false);
    *(int*)0x494894=*(int*)0x494898=*(int*)0x4948a0=0;   // as $reset_fast_mode: the line is read at the player's pace
    if(fcReplay){fcReplayStage=2;fcReplayPlayTick=GetTickCount64();if(!fcTitleBefore[0])GetWindowTextW(Game(),fcTitleBefore,256);SetWindowTextW(Game(),L"레콘키스타 · 다시보기 중 · Esc 끝내기 · F11 이야기 흐름");}
-   else SetWindowTextW(Game(),L"레콘키스타 · 검수 중 (저장 보호) · F11 이야기 흐름");char buf[160];sprintf_s(buf,"arrived order=%d gid=%d protected=%d replay=%d",flowMark.value,id,fcProtected,int(fcReplay));FCLog(buf);}}
+   else if(fcProtected)SetWindowTextW(Game(),L"레콘키스타 · 검수 중 (저장 보호) · F11 이야기 흐름");/* 12-03: a 기록 jump is play, its saves the player's own */char buf[160];sprintf_s(buf,"arrived order=%d gid=%d protected=%d replay=%d",flowMark.value,id,fcProtected,int(fcReplay));FCLog(buf);}}
  else v.value=write->value;}return &v;}return nullptr;}
 
 // ------------------------------------------------------------------------------------------------ review save isolation (v17)
@@ -521,7 +521,7 @@ void FCChronicleUp(){if(!fcCoverChronicle)return;fcCoverChronicle=false;FCCover(
 static LRESULT CALLBACK FCProc(HWND h,UINT m,WPARAM w,LPARAM l){int x=(short)LOWORD(l),y=(short)HIWORD(l);
  if(m==WM_TIMER&&w==FC_REOPEN_TIMER){ULONGLONG now=GetTickCount64();   // back from a replay: no picture asked for 0.7 s = the screen is rebuilt, the line waits
   if(fcReopen==3&&((now-lastLoadTick>700&&now-fcReopenArm>500)||now-fcReopenArm>8000)){KillTimer(h,FC_REOPEN_TIMER);fcReopen=0;PostMessageW(Game(),WM_FCREOPEN,0,0);}return 0;}
- if(fcCover&&!fcOpen){if(m==WM_TIMER&&w==FC_COVER_TIMER){if(GetTickCount64()-fcCoverSince>(fcCoverChronicle?3000u:120000u)){FCLog("cover_timeout");fcCoverChronicle=false;FCCover(false);}return 0;}if(FCInputMessage(m)||m==WM_MOUSELEAVE)return 0;}   // a cover takes no input
+ if(fcCover&&!fcOpen){if(m==WM_TIMER&&w==FC_COVER_TIMER){if(GetTickCount64()-fcCoverSince>(fcCoverChronicle?3000u:120000u)){FCLog("cover_timeout");if(!fcCoverChronicle&&fcLoading){fcLoading=false;fcQueued=false;flowFast.value=flowWarmStage=0;*(int*)0x494894=*(int*)0x494898=*(int*)0x4948a0=0;FCLog("cover_timeout: fast run stopped");}fcCoverChronicle=false;FCCover(false);}return 0;}if(FCInputMessage(m)||m==WM_MOUSELEAVE)return 0;}   // a cover takes no input
  if(fcAsk&&fcOpen&&!fcOverScene){auto hit=[&](){float lx=LX(x),ly=LY(y);const RECT*r[3]={&fcAskYes,&fcAskNo,&fcAskBox};for(int k=0;k<3;k++)if(lx>=r[k]->left&&lx<r[k]->right&&ly>=r[k]->top&&ly<r[k]->bottom)return k;return -1;};   // the question takes the input
   if(m==WM_KEYDOWN){if(w==VK_RETURN||w=='Y')FCAskAnswer(true);else if(w==VK_ESCAPE||w=='N')FCAskAnswer(false);else if(w==VK_SPACE){fcAskNever=!fcAskNever;FCRedraw();}return 0;}
   if(m==WM_MOUSEMOVE){int k=hit();if(k!=fcAskHot){fcAskHot=k;FCRedraw();}return 0;}

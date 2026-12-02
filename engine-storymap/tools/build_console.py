@@ -413,6 +413,10 @@ def apply(dst, out):
     a, S = arc_payload(Path((out / 'scenario.arc.source').read_text('utf-8')))
     S['console.mjo'] = (out / 'console.mjo').read_bytes()
     S['start.mjo'] = (out / 'start.mjo').read_bytes()
+    # 12-03: the source build predates scenario_postfix — without this the true-ending song stops the game (wait(-2)).
+    # Only ① ② here: ③ (maho_13 select gate) moves bytes and breaks saves made in that chapter.
+    import scenario_postfix
+    print('postfix', scenario_postfix.postfix_payload(S, gate=False))
     data = a.rebuild(S)
     (dst / 'scenario.arc').unlink()
     (dst / 'scenario.arc').write_bytes(data)

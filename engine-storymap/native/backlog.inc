@@ -7,7 +7,7 @@
 static int histArg=-1,histAt=-1,histLogged=-1;
 struct HistRecord{int start,end;};
 static std::vector<HistRecord> HistRecords(){std::vector<HistRecord> out;auto obj=((const unsigned char*(__cdecl*)())0x41d570)();if(!Readable(obj,0x9c40))return out;
- int p=0x9c40;for(int guard=0;guard<20000;guard++){int len=*(const uint16_t*)(obj+p-2);if(len<=0||p-len<0)break;int s=p-len;out.push_back({s,p-2});p=s;if(p<2)break;}return out;}   // newest first
+ int p=0x9c40;for(int guard=0;guard<20000;guard++){int len=*(const uint16_t*)(obj+p-2);if(len<2||p-len<0)break;int s=p-len;out.push_back({s,p-2});p=s;if(p<2)break;}return out;}   // newest first
 // the page whose record starts at `at`: its records from there up to the next page's, as text without the engine's codes
 static std::wstring HistPage(int at){cproto::ReadHangul();auto obj=((const unsigned char*(__cdecl*)())0x41d570)();auto recs=HistRecords();std::string raw;
  int i=-1;for(int k=0;k<int(recs.size());k++)if(recs[k].start==at){i=k;break;}if(i<0)return L"";
@@ -38,11 +38,14 @@ static void BacklogSetAsks(bool ask){backlogAskRead=true;backlogNoAsk=!ask;Write
 static bool BacklogAsk(){if(!BacklogAsks())return true;
  fcAsk=L"이 대사로 돌아갈까요?";fcAskNever=false;fcAskHot=-1;ShowWindow(fcWindow,SW_SHOW);SetWindowPos(fcWindow,HWND_TOP,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);SetFocus(fcWindow);InvalidateRect(fcWindow,nullptr,FALSE);UpdateWindow(fcWindow);
  auto hit=[&](LPARAM l){float x=LX((short)LOWORD(l)),y=LY((short)HIWORD(l));const RECT*r[3]={&fcAskYes,&fcAskNo,&fcAskBox};for(int k=0;k<3;k++)if(x>=r[k]->left&&x<r[k]->right&&y>=r[k]->top&&y<r[k]->bottom)return k;return -1;};
- int answer=-1;MSG msg{};while(answer<0){BOOL got=GetMessageW(&msg,nullptr,0,0);if(got<=0){if(got==0)PostQuitMessage((int)msg.wParam);answer=0;break;}
+ int answer=-1;bool downHere=false;MSG msg{};while(answer<0){/* 12-03: only a click begun on the question answers it */BOOL got=GetMessageW(&msg,nullptr,0,0);if(got<=0){if(got==0)PostQuitMessage((int)msg.wParam);answer=0;break;}
   bool ours=msg.hwnd==fcWindow||msg.hwnd==game;
+  if(ours&&msg.message==WM_KEYDOWN&&(msg.lParam&(1L<<30)))continue;   // a held Enter repeating
+  if(msg.hwnd==fcWindow&&msg.message==WM_LBUTTONDOWN){downHere=true;continue;}
   if(ours&&msg.message==WM_KEYDOWN){if(msg.wParam==VK_RETURN||msg.wParam=='Y')answer=1;else if(msg.wParam==VK_ESCAPE||msg.wParam=='N')answer=0;else if(msg.wParam==VK_SPACE){fcAskNever=!fcAskNever;InvalidateRect(fcWindow,nullptr,FALSE);}continue;}
   if(msg.hwnd==fcWindow&&msg.message==WM_MOUSEMOVE){int k=hit(msg.lParam);if(k!=fcAskHot){fcAskHot=k;InvalidateRect(fcWindow,nullptr,FALSE);}continue;}
-  if(msg.hwnd==fcWindow&&msg.message==WM_LBUTTONUP){int k=hit(msg.lParam);if(k==0)answer=1;else if(k==1)answer=0;else if(k==2){fcAskNever=!fcAskNever;InvalidateRect(fcWindow,nullptr,FALSE);}continue;}
+  if(msg.hwnd==fcWindow&&msg.message==WM_LBUTTONUP&&!downHere)continue;
+  if(msg.hwnd==fcWindow&&msg.message==WM_LBUTTONUP){downHere=false;int k=hit(msg.lParam);if(k==0)answer=1;else if(k==1)answer=0;else if(k==2){fcAskNever=!fcAskNever;InvalidateRect(fcWindow,nullptr,FALSE);}continue;}
   if(ours&&msg.message==WM_RBUTTONUP){answer=0;continue;}
   if(ours&&(FCInputMessage(msg.message)||msg.message==WM_TIMER))continue;
   TranslateMessage(&msg);DispatchMessageW(&msg);}
@@ -53,7 +56,8 @@ static void BacklogJump(){game=Game();int node=BacklogNode();char b[96];sprintf_
  if(node<0||fcLoading||fcOpen){if(node<0)FCSound("cancel");return;}
  FCEnsureWindow();if(!fcWindow)return;RECT r{};GetClientRect(game,&r);MoveWindow(fcWindow,0,0,r.right,r.bottom,TRUE);FCLayout();CaptureScene();fcOverScene=true;
  if(!BacklogAsk()||!FCPrepare(node,false,false)){fcOverScene=false;ShowWindow(fcWindow,SW_HIDE);SetFocus(game);FCFree(fcSceneShot);FCLog("backlog no");return;}
- if(fcReplay){fcReplay=false;fcReplayStage=0;fcTitleBefore[0]=0;}FCSound("push");FCCover(true,L"그 대사로 가는 중…");*(int*)0x49467c=1;FCLog("backlog go");}
+ // 12-03: leaving a replay by a 기록 jump is play from there: the saves go back to the player's folder, the title back
+ if(fcReplay){fcReplay=false;fcReplayStage=0;fcProtected=false;FCLog("backlog leaves replay: savedata own");if(fcTitleBefore[0])SetWindowTextW(Game(),fcTitleBefore);fcTitleBefore[0]=0;}FCSound("push");FCCover(true,L"그 대사로 가는 중…");*(int*)0x49467c=1;FCLog("backlog go");}
 // the game window's input (Input): in the 기록, Enter and the second click of a double click are the jump's
 static bool BacklogKey(UINT msg,WPARAM wp,LPARAM lp){if(!HistOpen())return false;static ULONGLONG lastDown=0;static LPARAM lastAt=0;
  if(msg==WM_KEYDOWN&&wp==VK_RETURN&&!(lp&(1L<<30))){PostMessageW(Game(),WM_APP+82,0,0);return true;}

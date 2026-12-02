@@ -259,6 +259,7 @@ static LRESULT CALLBACK Proc(HWND h,UINT m,WPARAM w,LPARAM l){
  if(m==WM_MOUSEHWHEEL){tx+=float(short(HIWORD(w)))/WHEEL_DELTA*COL;ClampTarget();return 0;}
  if(m==WM_KEYDOWN){if(bench&&w==VK_ESCAPE){running=false;return 0;}
   if(w=='M'){Ask(4);return 0;}   // the story map, as M in the game
+  if(!tbl.ok)return 0;   // 12-03: the table is not read yet
   if(w==VK_RETURN||w==VK_SPACE){Activate(crow,ccol);return 0;}
   if(crow<1||ccol<0){crow=std::max(2,hrow);ccol=std::max(0,hcol);}
   if(w==VK_UP)crow=std::max(1,crow-1);if(w==VK_DOWN)crow=std::min(tbl.rows-1,crow+1);if(w==VK_LEFT)ccol=std::max(0,ccol-1);if(w==VK_RIGHT)ccol=std::min(11,ccol+1);

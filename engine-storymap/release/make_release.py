@@ -195,7 +195,6 @@ if not "%ACP%"=="949" echo [주의] Windows 「유니코드를 지원하지 않�
 {size_checks}
 if not exist "movie\\Recon_OP800_H.mpg" echo [주의] movie\\Recon_OP800_H.mpg 가 없습니다. 오프닝 영상은 한국어판으로 바뀌지 않습니다.
 if not exist "%BK%" mkdir "%BK%"
-if exist "%BK%\\applied.txt" del "%BK%\\applied.txt"
 
 echo [1/2] 바뀌는 원본 파일 {len(TARGETS)}개를 고치는 중... 몇 분 걸리고 빈 공간이 1GB 이상 필요합니다.
 {applies}
@@ -204,7 +203,7 @@ echo [2/2] 한국어 파일을 넣는 중...
 "%S32%\\robocopy.exe" "%P%\\files" "." /E /NJH /NJS /NFL /NDL /NP >nul
 if errorlevel 8 set "FAILED=%FAILED% 한국어파일"
 
-echo installed %DATE% %TIME%> "%BK%\\installed.txt"
+echo installed {ver} %DATE% %TIME%> "%BK%\\installed.txt"
 echo.
 if defined FAILED goto :partial
 echo 설치를 마쳤습니다.
@@ -219,7 +218,13 @@ pause
 exit /b 0
 
 :apply
+if exist "%BK%\\applied.txt" "%S32%\\findstr.exe" /l /x /c:"%~1|%~2" "%BK%\\applied.txt" >nul && exit /b 0
 if not exist "%~1" (
+  set "FAILED=%FAILED% %~1"
+  exit /b 0
+)
+copy /y "%P%\\delta\\%~2.restore.vcdiff" "%BK%\\%~2.restore.vcdiff" >nul
+if errorlevel 1 (
   set "FAILED=%FAILED% %~1"
   exit /b 0
 )
@@ -274,7 +279,10 @@ if not "%RECON_KR_NOASK%"=="1" (
 )
 
 echo [1/2] 고친 원본 파일을 되돌리는 중... 몇 분 걸립니다.
+if exist "%BK%\\applied.left" del "%BK%\\applied.left"
 if exist "%BK%\\applied.txt" for /f "usebackq tokens=1,2 delims=|" %%A in ("%BK%\\applied.txt") do call :restore "%%A" "%%B"
+if exist "%BK%\\applied.txt" del "%BK%\\applied.txt"
+if exist "%BK%\\applied.left" move /y "%BK%\\applied.left" "%BK%\\applied.txt" >nul
 
 echo [2/2] 패치가 더한 파일을 지우는 중...
 for %%F in (ReconquistaHD.dll storymap.bin hires-sprites.txt prefetch.bin hires-runtime.log storymap-read.bin storymap-read.tmp storymap-defer.off storymap-se-mute.flag review-unlock.enabled chronicle-look.ini cg-quality.ini cg-quality.ini.new) do if exist "%%F" del /q "%%F"
@@ -283,23 +291,27 @@ for %%F in (ReconquistaKR.otf ReconquistaKRLarge.otf ReconquistaKRSerif.otf Reco
 rd "font" 2>nul
 for /d %%D in (savedata-review-*) do rd /s /q "%%D"
 if exist "savedata" for %%F in ("savedata\\fc_Reconquista KR*.fcd") do del /q "%%~F" 2>nul
-del "%BK%\\installed.txt"
-if exist "%BK%\\applied.txt" del "%BK%\\applied.txt"
+if not defined FAILED del "%BK%\\installed.txt"
+if not defined FAILED del /q "%BK%\\*.restore.vcdiff" 2>nul
 echo.
 if defined FAILED goto :partial
 echo 원래 게임으로 되돌렸습니다. 세이브는 그대로 두었습니다. 이제 KoreanPatch 폴더와 한국어패치 파일들은 지워도 됩니다.
 goto :done
 :partial
 echo [알림] 다음은 되돌리지 못했습니다:%FAILED%
+echo        설치 기록은 남겨 두었습니다. 원인(디스크 공간 등)을 고친 뒤 이 파일을 다시 실행하면 남은 것만 되돌립니다.
 :done
 pause
 exit /b 0
 
 :restore
-"%XD%" -d -f -B 1073741824 -s "%~1" "%P%\\delta\\%~2.restore.vcdiff" "%~1.orig_tmp"
+set "RD=%P%\\delta\\%~2.restore.vcdiff"
+if exist "%BK%\\%~2.restore.vcdiff" set "RD=%BK%\\%~2.restore.vcdiff"
+"%XD%" -d -f -B 1073741824 -s "%~1" "%RD%" "%~1.orig_tmp"
 if errorlevel 1 (
   if exist "%~1.orig_tmp" del "%~1.orig_tmp"
   set "FAILED=%FAILED% %~1"
+  echo %~1^|%~2>> "%BK%\\applied.left"
   exit /b 0
 )
 move /y "%~1.orig_tmp" "%~1" >nul

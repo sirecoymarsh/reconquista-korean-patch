@@ -30,7 +30,7 @@ for k in new:
     NAMEPATS.append((k, nb)); NAMEPATS.append((k, nb.upper())) if nb.upper() != nb else None
 
 def convert(path, out):
-    d = bytearray(path.read_bytes()); log = []
+    d = bytearray(path.read_bytes()); log = []; bad = False
     assert d[:15] == b'MajiroSavV1.103', path
     seen = set()
     for ent, nb in NAMEPATS:
@@ -41,7 +41,7 @@ def convert(path, out):
             off, a1, a2, a3, line = struct.unpack_from('<5I', d, st + 128)
             if ent not in changed:
                 log.append({'frame_at': st, 'script': ent, 'offset': off, 'line': line, 'result': 'script unchanged in new build'}); continue
-            nins = ins(new, ent, 'new'); hit = None
+            nins = ins(new, ent, 'new'); hit = None; hits = []
             for k, od in enumerate(olds):
                 if ent not in od: continue
                 oi = ins(od, ent, k)
@@ -50,13 +50,21 @@ def convert(path, out):
                 if j is None and off == (oi[-1].offset + oi[-1].size): j = len(oi)
                 if j is None: continue
                 pl = next((x.line_number for x in reversed(oi[:j + 1]) if x.opcode.mnemonic == 'line'), None)
-                if pl == line: hit = (k, j, off - (oi[j].offset if j < len(oi) else off)); break
+                if pl != line: continue
+                delta = off - (oi[j].offset if j < len(oi) else off)
+                if j < len(nins) and delta >= nins[j].size: continue
+                noff_k = (nins[j].offset if j < len(nins) else nins[-1].offset + nins[-1].size) + delta
+                hits.append((k, j, delta, noff_k))
+            if len({h[3] for h in hits}) == 1: hit = hits[0][:3]
             if hit is None:
+                bad = True
                 log.append({'frame_at': st, 'script': ent, 'offset': off, 'line': line, 'result': 'NOT MATCHED (left unchanged) - check by hand'}); continue
             k, j, delta = hit
             noff = (nins[j].offset if j < len(nins) else nins[-1].offset + nins[-1].size) + delta
             struct.pack_into('<I', d, st + 128, noff)
             log.append({'frame_at': st, 'script': ent, 'offset': off, 'new_offset': noff, 'instruction_index': j, 'inside_delta': delta, 'line': line, 'old_version': str(OLDS[k])})
+    if bad:   # 12-03: not under the game's name — the game would load it at a wrong place
+        out = out.with_name(out.name + '.unconverted'); log.append({'result': f'written as {out.name}: not loaded by the game'})
     out.write_bytes(bytes(d)); return log
 
 def main(src, dst):
