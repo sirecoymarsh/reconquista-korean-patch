@@ -1,12 +1,13 @@
 """레콘키스타 한국어 패치 배포 꾸러미 만들기 (Claude, 2026-11-21).
 
 길티 크라운 PC 패치(Y:\\AI\\gclx-release-1121)와 같은 꼴: 게임 폴더에 압축을 풀고 한국어패치_설치.bat.
-  - 바뀐 원본 5개(exe·scenario.arc·data.arc·fastdata.arc·movie\\Recon_OP800_H.mpg)는 xdelta3 차분과 되돌림 차분.
+  - 바뀐 원본 6개(exe·scenario.arc·data.arc·data1.arc·fastdata.arc·movie\\Recon_OP800_H.mpg)는 xdelta3 차분과 되돌림 차분.
+    (data1.arc 는 1.2 부터: 떠오르는 대사 그림 9장, tools/floating_text)
     원작 자료를 통째로 싣지 않는다. 원본 크기가 다르면 경고만 하고 시도한다(사용자 방침).
   - 새 파일(DLL·글꼴·이야기 지도·새 연표·사용 허락 문서)은 KoreanPatch\\files 에서 복사.
   - 4K 그림(hires*·hires-sprites.txt·prefetch.bin)은 「고화질 묶음」 따로. 없어도 DLL은 1배 그림을 키워 쓴다.
   - 개인·개발 파일은 싣지 않는다: savedata, storymap-read.bin, review-unlock.enabled(검수용 개방은 꺼진 채 시작),
-    chronicle-original.enabled, *.ini(없으면 기본값: CG 4K·새 연표 모양), 로그, BUILD-IDENTITY, hires-manifest.
+    *.ini(없으면 기본값: CG 4K·새 연표 모양), 로그, BUILD-IDENTITY, hires-manifest.
   - 설정 저장 자리(REG_LOCAL)는 ReconquistaKR(시제품 사본 이름 대신). 원작 키를 쓰면 원작의 글꼴 설정이 섞인다.
   - hires\\ PNG 는 JXL 이 없는 것만(JXL 이 있으면 DLL 이 JXL 을 읽는다).
 
@@ -23,14 +24,15 @@ import make_runtime as M  # noqa: E402
 
 ORIG = Path(r'P:\AI\Codex\projects\migrated-from-c\onedrive-chatgpt\레콘퀴스타\research\disc')   # 디스크 원본 그대로
 XDELTA = Path(r'P:\AI\demonbane-ps2-kr\release\pkg\tools\xdelta3.exe')                         # 3.2.0, Apache-2.0
-JXL_SRC = PROJ / 'build' / 'src-libjxl' / 'libjxl'
+JXL_SRC = Path(r'P:\AI\Codex\projects\reconquista_flowchart_20261024\build\src-libjxl\libjxl')   # the DLL's libjxl source (its licenses)
 FONT_LICENSE = Path(r'P:\AI\Codex\projects\migrated-from-c\onedrive-chatgpt\레콘퀴스타\builds\body-ui-20261023-v16-ui-rest\font\LICENSE.txt')
 EXE = 'レコンキスタ.exe'
 REG = 'ReconquistaKR'
 # (게임 폴더 안 이름, 원본 경로, 차분 이름)
 TARGETS = [(EXE, ORIG / 'bin' / EXE, 'exe'), ('scenario.arc', ORIG / 'scenario.arc', 'scenario'), ('data.arc', ORIG / 'data.arc', 'data'),
+           ('data1.arc', ORIG / 'data1.arc', 'data1'),
            ('fastdata.arc', ORIG / 'fastdata.arc', 'fastdata'), ('movie\\Recon_OP800_H.mpg', ORIG / 'movie' / 'Recon_OP800_H.mpg', 'movie')]
-UNCHANGED = ['data1.arc', 'data2.arc', 'slowdata.arc', 'stream.arc', 'voice.arc']
+UNCHANGED = ['data2.arc', 'slowdata.arc', 'stream.arc', 'voice.arc']
 HD_ITEMS = ['hires-jxl', 'hires-patch', 'hires-sprites.txt', 'prefetch.bin']
 
 
@@ -80,7 +82,7 @@ def main():
 
     fast = work / 'patched' / 'fastdata.arc'
     M.env_fastdata(src / 'fastdata.arc', fast, {'REG_LOCAL': REG})
-    patched = {EXE: src / EXE, 'scenario.arc': src / 'scenario.arc', 'data.arc': src / 'data.arc', 'fastdata.arc': fast,
+    patched = {EXE: src / EXE, 'scenario.arc': src / 'scenario.arc', 'data.arc': src / 'data.arc', 'data1.arc': src / 'data1.arc', 'fastdata.arc': fast,
                'movie\\Recon_OP800_H.mpg': src / 'movie' / 'Recon_OP800_H.mpg'}
     for name, orig, tag in TARGETS:
         new = patched[name]
@@ -99,7 +101,7 @@ def main():
         print(f'delta {name}: {fwd.stat().st_size/1e6:.1f} MB (+ restore {back.stat().st_size/1e6:.1f} MB)', flush=True)
 
     # 본 패치에 들어갈 새 파일: 게임 폴더 안 이름 -> 원본 경로
-    files = {'ReconquistaHD.dll': Path(a.dll), 'chronicle-new.enabled': None, 'storymap.bin': src / 'storymap.bin'}
+    files = {'ReconquistaHD.dll': Path(a.dll), 'storymap.bin': src / 'storymap.bin'}
     for d in ('font', 'storymap', 'chronicle-new'):
         for p in sorted((src / d).rglob('*')):
             if p.is_file():
@@ -114,7 +116,7 @@ def main():
     font_license = ('Reconquista KR / Reconquista KR Serif 글꼴은 Adobe 의 Source Han Sans · Source Han Serif 를 고친 것입니다.\n'
                     'Copyright 2014-2021 Adobe (http://www.adobe.com/), with Reserved Font Name \'Source\'.\n'
                     'Copyright 2017-2024 Adobe (http://www.adobe.com/), with Reserved Font Name \'Source\'.\n\n').encode('utf-8') + FONT_LICENSE.read_bytes()
-    generated = {'chronicle-new.enabled': b'1\r\n', 'font\\LICENSE.txt': font_license}
+    generated = {'font\\LICENSE.txt': font_license}
 
     hd = {}
     pngs_needed = 0
@@ -195,7 +197,7 @@ if not exist "movie\\Recon_OP800_H.mpg" echo [주의] movie\\Recon_OP800_H.mpg �
 if not exist "%BK%" mkdir "%BK%"
 if exist "%BK%\\applied.txt" del "%BK%\\applied.txt"
 
-echo [1/2] 바뀌는 원본 파일 5개를 고치는 중... 몇 분 걸리고 빈 공간이 1GB 이상 필요합니다.
+echo [1/2] 바뀌는 원본 파일 {len(TARGETS)}개를 고치는 중... 몇 분 걸리고 빈 공간이 1GB 이상 필요합니다.
 {applies}
 
 echo [2/2] 한국어 파일을 넣는 중...
@@ -275,7 +277,7 @@ echo [1/2] 고친 원본 파일을 되돌리는 중... 몇 분 걸립니다.
 if exist "%BK%\\applied.txt" for /f "usebackq tokens=1,2 delims=|" %%A in ("%BK%\\applied.txt") do call :restore "%%A" "%%B"
 
 echo [2/2] 패치가 더한 파일을 지우는 중...
-for %%F in (ReconquistaHD.dll storymap.bin chronicle-new.enabled hires-sprites.txt prefetch.bin hires-runtime.log storymap-read.bin storymap-read.tmp storymap-defer.off storymap-se-mute.flag review-unlock.enabled chronicle-original.enabled chronicle-look.ini cg-quality.ini cg-quality.ini.new) do if exist "%%F" del /q "%%F"
+for %%F in (ReconquistaHD.dll storymap.bin hires-sprites.txt prefetch.bin hires-runtime.log storymap-read.bin storymap-read.tmp storymap-defer.off storymap-se-mute.flag review-unlock.enabled chronicle-look.ini cg-quality.ini cg-quality.ini.new) do if exist "%%F" del /q "%%F"
 for %%D in (storymap chronicle-new hires hires-jxl hires-patch licenses) do if exist "%%D" rd /s /q "%%D"
 for %%F in (ReconquistaKR.otf ReconquistaKRLarge.otf ReconquistaKRSerif.otf ReconquistaKRSerifLarge.otf LICENSE.txt) do if exist "font\\%%F" del /q "font\\%%F"
 rd "font" 2>nul
@@ -337,12 +339,17 @@ exit /b 1
 ■ 한국어판에서 더한 것
   - 고해상도: 4K 모니터까지 화면을 키우고 대사 글자를 4배로 또렷하게 그립니다.
     설정 화면의 「CG·메뉴」 단추로 4K 그림과 원래 그림을 바꿉니다.
-  - 이야기 지도: F11(또는 창 메뉴 「이야기 지도」). 날짜·갈래별 장 지도, 대사 찾기, 읽은 곳 표시.
-    「이 대사부터 다시보기」는 회상처럼 보고 그 장이 끝나면(또는 Esc) 원래 자리로 돌아옵니다.
-    「여기서부터 본편으로」는 그 자리부터 게임을 이어 가며, 그때부터 게임을 끌 때까지 저장은
-    savedata-review-… 폴더로 따로 갑니다(원래 세이브는 그대로).
-  - 새 연표: 메뉴의 「연표 보기」를 빠르게 다시 그린 화면입니다. 연표 창 왼쪽 위 [새|원래] 스위치,
-    설정 화면 맨 아래 단추, F8 로 원래 연표 모양으로 바꿀 수 있습니다.
+  - 이야기 흐름: M 키(또는 F11, 대화창의 「흐름(M)」 단추, 설정 화면의 「이야기 흐름」 단추).
+    날짜·갈래별 장 지도, 대사 찾기, 읽은 곳 표시. 진행한 만큼 열립니다.
+    「이 대사부터 다시보기」는 그 장을 회상처럼 보여 주고 그 장이 끝나면(또는 Esc) 원래 자리로
+    돌아옵니다. 다시보기 중에는 저장·불러오기를 할 수 없습니다.
+    「여기서부터 본편으로」는 한 번 물은 뒤 그 자리까지 게임을 빠르게 돌려 이어 가며, 그때부터 게임을
+    끌 때까지 저장은 savedata-review-… 폴더로 따로 갑니다(원래 세이브는 그대로).
+  - 연표: 메뉴의 「연표 보기」를 빠르게 다시 그린 화면입니다. 왼쪽 위 [흐름|연표] 스위치로 이야기 흐름과 오갑니다.
+  - 대화창 단축키: S 빈 칸에 바로 저장, Q 퀵 저장, W 퀵 로드, L 불러오기, A 자동 진행(누를수록 ×1~×5),
+    PgUp 기록, Esc 설정. 기록에서 대사를 두 번 누르거나 Enter 로 그 대사로 돌아갑니다.
+  - 그림 속 글자: 장면 위에 떠오르는 대사, 시간 건너뛰기 카드, 손편지·안내문·표지판, 스태프룸 그림의
+    일본어를 한국어로 다시 그렸습니다.
   - 모든 콘텐츠 개방(검수용): Ctrl+F10 또는 창 메뉴 「검수용 모든 콘텐츠 개방」. 원래 달성·CG 기록은
     바꾸지 않으며, 다시 누르면 원래 해금 상태로 돌아갑니다.
 

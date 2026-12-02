@@ -35,10 +35,7 @@ struct Box {int x,y,w,h;};
 // blank: the 4x pixels (and the other-quality copy) are not filled yet; the caller overwrites all of them next.
 // job: a worker is decoding its 4x art (LoadHD); Join waits for it before anything else touches the shadow.
 struct DecodeJob;
-// hi (defer.inc, the 연표's low-res mode): per 1x pixel, 1 where the 4x block differs from the widened 1x pixel; empty until
-// first needed; hiDirty: the boxes changed since, other than by Nearest (which writes its runs as 0); kept apart (a scrolled
-// 연표 layer gets small frames, icons and text lines all over it) up to 256, then one box around them
-struct Shadow {Bitmap b{},alternateBitmap{};Shadow*maskShadow=nullptr; BITMAPINFO info{}; std::vector<unsigned char> pixels,snapshot,alternate,hi; std::vector<Box> hiDirty; uint64_t age=0,revision=0;Box dirty{};bool blank=false;DecodeJob*job=nullptr;};
+struct Shadow {Bitmap b{},alternateBitmap{};Shadow*maskShadow=nullptr; BITMAPINFO info{}; std::vector<unsigned char> pixels,snapshot,alternate; uint64_t age=0,revision=0;Box dirty{};bool blank=false;DecodeJob*job=nullptr;};
 static std::unordered_map<Bitmap*,std::unique_ptr<Shadow>> shadows;
 static std::unordered_set<uint32_t> missing;
 struct AssetTag {std::string name;uint64_t hash;bool hd=false;}; static std::unordered_map<Bitmap*,AssetTag> assets;   // hd: its shadow got the 4x art
@@ -46,9 +43,9 @@ struct AssetTag {std::string name;uint64_t hash;bool hd=false;}; static std::uno
 // reuse), trash (background frees), blank (no upscale before an overwrite), reuse (same picture handed back), par (row
 // bands for upscales and copies), async (background decode), defer (the screen batch); alt (timing only: no other-quality
 // copies at all, so the CG/menu quality switch does nothing), ahead (reading pictures ahead), cover (skipping screen draws a later Copy covers).
-enum {OFF_CRC=1,OFF_POOL=2,OFF_TRASH=4,OFF_BLANK=8,OFF_REUSE=16,OFF_PAR=32,OFF_ASYNC=64,OFF_DEFER=128,OFF_ALT=256,OFF_AHEAD=512,OFF_COVER=1024,OFF_SPARSE=2048,OFF_LOWRES=4096};
-static bool Off(unsigned f){static const unsigned mask=[]{wchar_t v[256]{};unsigned m=0;if(GetEnvironmentVariableW(L"RECON_OFF",v,256)){const wchar_t*names[]={L"crc",L"pool",L"trash",L"blank",L"reuse",L"par",L"async",L"defer",L"alt",L"ahead",L"cover",L"sparse",L"lowres"};
-  for(unsigned i=0;i<13;i++)if(wcsstr(v,names[i]))m|=1u<<i;}return m;}();return (mask&f)!=0;}
+enum {OFF_CRC=1,OFF_POOL=2,OFF_TRASH=4,OFF_BLANK=8,OFF_REUSE=16,OFF_PAR=32,OFF_ASYNC=64,OFF_DEFER=128,OFF_ALT=256,OFF_AHEAD=512,OFF_COVER=1024,OFF_SPARSE=2048};
+static bool Off(unsigned f){static const unsigned mask=[]{wchar_t v[256]{};unsigned m=0;if(GetEnvironmentVariableW(L"RECON_OFF",v,256)){const wchar_t*names[]={L"crc",L"pool",L"trash",L"blank",L"reuse",L"par",L"async",L"defer",L"alt",L"ahead",L"cover",L"sparse"};
+  for(unsigned i=0;i<12;i++)if(wcsstr(v,names[i]))m|=1u<<i;}return m;}();return (mask&f)!=0;}
 // The asset check's hash of the low-res pixels, compared only within a run. Byte-wise FNV-1a took 3.3 ms for an 800x600
 // RGB bitmap and a load ran it up to three times; CRC32C over 4-byte words in three lanes takes 0.1 ms (tools/membench).
 static uint64_t Fingerprint(Bitmap*b){static const bool crc=[]{int r[4];__cpuid(r,1);return ((r[2]>>20)&1)!=0;}();int span=b->w*(b->format?1:3);uint64_t tail=1469598103934665603ull;
@@ -58,22 +55,15 @@ static uint64_t Fingerprint(Bitmap*b){static const bool crc=[]{int r[4];__cpuid(
  return tail^(uint64_t(l0)<<32|l1)^(uint64_t(l2)*0x9e3779b97f4a7c15ull);}
 #include "cg_keys.inc"
 #include "ui_keys.inc"
+static bool hdPack=false;   // the 4K pictures are installed (the release's 고화질 묶음: hires or hires-jxl beside the DLL)
 static bool cg4k=true,cgDesired=true,cgPending=false,cgApplyFailed=false;static unsigned cgRetries=0;static ULONGLONG cgRetryAt=0;static void QualityStatus();static int decoding=0;static uint64_t revisionClock=0;
 static bool IsCG(uint32_t key){return std::binary_search(std::begin(cgKeys),std::end(cgKeys),key)||std::binary_search(std::begin(uiKeys),std::end(uiKeys),key);}
 static bool perf=false;
-static void Dirty(Shadow*s,Box r,bool hiStale=true){if(!s||r.w<=0||r.h<=0)return;s->revision=++revisionClock;
- if(hiStale&&!s->hi.empty()){auto&v=s->hiDirty;v.push_back(r);
-  if(v.size()>256){Box h=v[0];for(auto&q:v){int x=std::min(h.x,q.x),y=std::min(h.y,q.y);h={x,y,std::max(h.x+h.w,q.x+q.w)-x,std::max(h.y+h.h,q.y+q.h)-y};}v.assign(1,h);}}if(s->dirty.w<=0||s->dirty.h<=0)s->dirty=r;else{int x=std::min(s->dirty.x,r.x),y=std::min(s->dirty.y,r.y);s->dirty={x,y,std::max(s->dirty.x+s->dirty.w,r.x+r.w)-x,std::max(s->dirty.y+s->dirty.h,r.y+r.h)-y};}}
+static void Dirty(Shadow*s,Box r){if(!s||r.w<=0||r.h<=0)return;s->revision=++revisionClock;
+ if(s->dirty.w<=0||s->dirty.h<=0)s->dirty=r;else{int x=std::min(s->dirty.x,r.x),y=std::min(s->dirty.y,r.y);s->dirty={x,y,std::max(s->dirty.x+s->dirty.w,r.x+r.w)-x,std::max(s->dirty.y+s->dirty.h,r.y+r.h)-y};}}
 static bool LoadHD(Bitmap*,const char*,uint64_t);static void Join(Shadow*);static void JoinAll();static void ApplyCG();static void SettleFor(Shadow*);static void SettleAll();static bool Defer(char,Bitmap*,Bitmap*,Shadow*,Shadow*,const Box&,const Box&,int);static void FinishFrame();   // defer.inc
 static bool screenDrawn=false;   // something was drawn onto the screen page since the last present (copy and mask in Defer, alpha, transform)
-static bool ovCapturing=false;   // overview.inc is walking the 연표 across its table
-static bool lowResAltStale=false;static void LowResFixAlt();   // defer.inc: the 연표's low-res frames drew only the shown copy of the screen
-// 연표 원래 화면 (10-26, the user: 「연표에서만 원래 화면으로 바꾸는 스위치를 만들어 줘. 키로 켜고 끌 수 있게.」): F8 in the 연표,
-// remembered in chronicle-original.enabled. Its frames skip the 4x composition and the 4x present (defer.inc OriginalDrop,
-// scaled_present.inc OriginalPresent): the engine's own 800x600 picture is shown, enlarged, as the original game shows it.
-static bool chronicleOriginal=false,lastFrameDrew=false;static ULONGLONG originalLabelUntil=0;static uint64_t oDrops=0,oPresents=0;static double oPresentMs=0;
-static bool HiCarry(char,Bitmap*,const Box&,Bitmap*,const Box&,Shadow*,Shadow*,int);   // defer.inc: a page's hi through a blit
-static bool lowResKeep=false;   // the 연표 is up: a shadow made now (widened from its 1x) starts with hi 0, not compared later
+static bool lastFrameDrew=false;
 static int flowWarmStage=0;static ULONGLONG flowArriveTick=0;static uint64_t tick=0,used=0; static int nesting=0; static FILE* logFile=nullptr;
 static wchar_t root[MAX_PATH]; static IWICImagingFactory* wic=nullptr;
 static bool probe=false,probeNative=false;static bool inputProbe=false;static bool configProbe=false;static HWND reviewButton=nullptr;static HFONT reviewFont=nullptr;static int reviewFontPixels=0;static const UINT REVIEW_BUTTON_ID=0x7e42;static bool reviewProbe=false;static bool reviewEnabled=false;static HMENU reviewMenu=nullptr;static const UINT REVIEW_ID=0x7e41;static bool forceStartupFullscreen=false,titleReady=false;static unsigned probeShots=0;static ULONGLONG probeTime=0;static bool initialized=false; static HWND game=nullptr; static HMENU oldMenu=nullptr; static LONG oldStyle=0; static RECT oldRect{}; static bool fullscreen=false;static bool displayConfigured=false;static RECT desired{};static HMONITOR probeMonitor=nullptr;
@@ -102,12 +92,12 @@ static void Init(){if(initialized)return;initialized=true;CrashlogInstall();perf
  wchar_t path[MAX_PATH];swprintf_s(path,L"%s\\hires-runtime.log",root);logFile=_wfsopen(path,L"w",_SH_DENYNO); QueryPerformanceFrequency(&freq);
  CoInitializeEx(nullptr,COINIT_MULTITHREADED);CoCreateInstance(CLSID_WICImagingFactory,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&wic));
  wchar_t reviewPath[MAX_PATH];swprintf_s(reviewPath,L"%s\\review-unlock.enabled",root);reviewEnabled=GetFileAttributesW(reviewPath)!=INVALID_FILE_ATTRIBUTES;
- swprintf_s(path,L"%s\\chronicle-original.enabled",root);chronicleOriginal=GetFileAttributesW(path)!=INVALID_FILE_ATTRIBUTES;
  swprintf_s(path,L"%s\\cg-quality.ini",root);cg4k=GetPrivateProfileIntW(L"graphics",L"cg_4k",1,path)!=0;cgDesired=cg4k;
+ for(auto dir:{L"hires-jxl",L"hires"}){swprintf_s(path,L"%s\\%s\\*",root,dir);WIN32_FIND_DATAW fd{};HANDLE h=FindFirstFileW(path,&fd);if(h==INVALID_HANDLE_VALUE)continue;do{if(!(fd.dwFileAttributes&FILE_ATTRIBUTE_DIRECTORY)){hdPack=true;break;}}while(FindNextFileW(h,&fd));FindClose(h);if(hdPack)break;}
  if(logFile){fprintf(logFile,"Reconquista HD v1 logical=800x600 backing=3200x2400 dpi_aware=%d\n",IsProcessDPIAware());fflush(logFile);}}
 static Box Clip(Bitmap* b,Box r){int ex=std::min(b->w,r.x+std::max(0,r.w)),ey=std::min(b->h,r.y+std::max(0,r.h));r.x=std::max(0,r.x);r.y=std::max(0,r.y);r.w=std::max(0,ex-r.x);r.h=std::max(0,ey-r.y);return r;}
 static bool Valid(Bitmap* b){return b&&b->pixels&&b->w>0&&b->h>0&&b->w<=8192&&b->h<=8192&&b->pitch>0&&uint64_t(b->w)*b->h<16000000;}
-static void Snapshot(Shadow* s,Bitmap* b,Box box,bool hiStale=true){box=Clip(b,box);int ch=b->format?1:3;for(int y=box.y;y<box.y+box.h;y++)memcpy(s->snapshot.data()+y*b->pitch+box.x*ch,b->pixels+y*b->pitch+box.x*ch,box.w*ch);Dirty(s,box,hiStale);}
+static void Snapshot(Shadow* s,Bitmap* b,Box box){box=Clip(b,box);int ch=b->format?1:3;for(int y=box.y;y<box.y+box.h;y++)memcpy(s->snapshot.data()+y*b->pitch+box.x*ch,b->pixels+y*b->pitch+box.x*ch,box.w*ch);Dirty(s,box);}
 // A low-res pixel becomes a 4x4 block. A run of pixels is widened into the block's first 4x row, and that span is copied
 // to the other three rows and to the other-quality copy: the same bytes as writing each pixel 16 times, at a fraction of
 // the cost (a fresh 800x600 shadow took 21-34 ms pixel by pixel, a scene change loads several).
@@ -115,7 +105,6 @@ static void Widen(unsigned char* d,const unsigned char* p,int n,int ch){
  if(ch==1){for(int i=0;i<n;i++)memset(d+i*4,p[i],4);return;}
  for(int i=0;i<n;i++,p+=3,d+=12){d[0]=d[3]=d[6]=d[9]=p[0];d[1]=d[4]=d[7]=d[10]=p[1];d[2]=d[5]=d[8]=d[11]=p[2];}}
 static void NearestRun(Shadow*s,const unsigned char*p,int x,int y,int n,int ch){size_t span=size_t(n)*4*ch,at=size_t(x)*4*ch;auto d0=s->pixels.data()+size_t(y*4)*s->b.pitch+at;Widen(d0,p,n,ch);
- if(!s->hi.empty())memset(s->hi.data()+size_t(y)*(s->b.w/4)+x,0,size_t(n));   // a widened 1x pixel is low-res by definition
  for(int yy=1;yy<4;yy++)memcpy(d0+size_t(yy)*s->b.pitch,d0,span);
  if(!s->alternate.empty())for(int yy=0;yy<4;yy++)memcpy(s->alternate.data()+size_t(y*4+yy)*s->b.pitch+at,d0,span);}
 // perf only: the first 30 large syncs and 10 base fills also run the old pixel-by-pixel loops on copies; they must match.
@@ -149,7 +138,7 @@ static void Nearest(Shadow* s,Bitmap* b,Box box,bool changedOnly){Timing timer(p
   if(bands>=2){NearestJob j{s,b,box,ch,changedOnly,ya,bands};BandsRun(bands,NearestBand,&j);
    for(int k=0;k<bands;k++){auto&q=j.part[k];e.x0=std::min(e.x0,q.x0);e.x1=std::max(e.x1,q.x1);e.y0=std::min(e.y0,q.y0);e.y1=std::max(e.y1,q.y1);e.moved+=q.moved;}}
   else NearestRows(s,b,box,ch,changedOnly,ya,yend,e);}
- fallbackPixels+=e.moved;if(perf&&e.moved)perfMoved[b]+=e.moved;if(e.x0<e.x1)Dirty(s,{e.x0,e.y0,e.x1-e.x0,e.y1-e.y0},false);   // NearestRun kept hi
+ fallbackPixels+=e.moved;if(perf&&e.moved)perfMoved[b]+=e.moved;if(e.x0<e.x1)Dirty(s,{e.x0,e.y0,e.x1-e.x0,e.y1-e.y0});
  if(check){nearestParity++;fprintf(logFile,"perf_nearest_parity n=%d size=%dx%d changed_only=%d equal=%d\n",nearestParity,box.w,box.h,changedOnly,rp==s->pixels&&ra==s->alternate&&rs==s->snapshot);fflush(logFile);}
 }
 // 4x buffers that ForgetShadow, DropAlternate and the decode cache let go wait here (exact sizes, up to 192 MB) for the
@@ -175,7 +164,7 @@ static Shadow* Get(Bitmap* b,Box box,bool create,bool useMask=false,bool blank=f
  if(it==shadows.end()){if(!create)return nullptr;size_t pitch=((b->w*4*(b->format?1:3)+3)&~3);size_t n=pitch*b->h*4;if(n>512ull*1024*1024||used+n+size_t(b->pitch)*b->h>1400ull*1024*1024){if(logFile){fprintf(logFile,"shadow_limit used=%llu needed=%llu count=%u\n",used,uint64_t(n),unsigned(shadows.size()));fflush(logFile);}return nullptr;}
  auto u=std::make_unique<Shadow>();s=u.get();s->b=*b;s->b.w*=4;s->b.h*=4;s->b.pitch=int(pitch);uint64_t hit0=hSpareHit;Reuse(s->pixels,n);s->snapshot.resize(size_t(b->pitch)*b->h);
  if(hitch&&logFile){auto tag=assets.find(b);char note[384];sprintf_s(note,"shadow_new %p %dx%d fmt=%d blank=%d reused=%d name=%.200s\n",(void*)b,b->w,b->h,b->format,blank,hSpareHit!=hit0,tag!=assets.end()?tag->second.name.c_str():"");TraceNote(note);}s->b.pixels=s->pixels.data();s->b.handle=nullptr;s->b.prev=s->b.next=nullptr;
- s->info.bmiHeader={sizeof(BITMAPINFOHEADER),s->b.w,-s->b.h,1,WORD(b->format?8:24),BI_RGB,DWORD(n),0,0,0,0};s->b.info=&s->info;if(blank){memcpy(s->snapshot.data(),b->pixels,s->snapshot.size());s->blank=true;Dirty(s,{0,0,b->w,b->h});}else Nearest(s,b,{0,0,b->w,b->h},false);shadows[b]=std::move(u);used+=n+s->snapshot.size();created=true;hShadows++;if(lowResKeep)s->hi.assign(size_t(b->w)*b->h,0);
+ s->info.bmiHeader={sizeof(BITMAPINFOHEADER),s->b.w,-s->b.h,1,WORD(b->format?8:24),BI_RGB,DWORD(n),0,0,0,0};s->b.info=&s->info;if(blank){memcpy(s->snapshot.data(),b->pixels,s->snapshot.size());s->blank=true;Dirty(s,{0,0,b->w,b->h});}else Nearest(s,b,{0,0,b->w,b->h},false);shadows[b]=std::move(u);used+=n+s->snapshot.size();created=true;hShadows++;
  }else{s=it->second.get();if(s->b.w!=b->w*4||s->b.h!=b->h*4||s->b.format!=b->format||s->snapshot.size()!=size_t(b->pitch)*b->h){if(logFile){fprintf(logFile,"shadow_mismatch old=%d,%d,%d new=%d,%d,%d ptr=%p\n",s->b.w,s->b.h,s->b.format,b->w*4,b->h*4,b->format,b);fflush(logFile);}return nullptr;}if(blank){SettleFor(s);memcpy(s->snapshot.data(),b->pixels,s->snapshot.size());s->blank=true;Dirty(s,{0,0,b->w,b->h});}else Nearest(s,b,box,true);}
  // The engine attaches a fresh matte after its named-image loader returns.
  // Cached RGB records may still contain the previous matte during decoding.
@@ -304,7 +293,9 @@ static bool LoadHD(Bitmap* b,const char* name,uint64_t fp){if(flowWarmStage==2)r
  Dirty(s,{0,0,b->w,b->h});assets[b]={name,fp,true};loads++;if(key==0xef1f6a40u||key==0xd6925685u||key==0xc1e942c6u){titleReady=true;titleShownTick=GetTickCount64();}
  if(logFile){if(patch)fprintf(logFile,"asset %08x %dx%d -> %dx%d patch_on=%08x\n",key,b->w,b->h,w,h,patch->base);else if(art!=key)fprintf(logFile,"asset %08x %dx%d -> %dx%d file=%08x\n",key,b->w,b->h,w,h,art);
   else fprintf(logFile,"asset %08x %dx%d -> %dx%d\n",key,b->w,b->h,w,h);fflush(logFile);}return true;}
-static void ApplyCG(){if(!cgPending||flowWarmStage)return;JoinAll();SettleAll();if(lowResAltStale)LowResFixAlt();auto t=Now();unsigned changed=0;if(cgDesired!=cg4k){for(auto&a:shadows){auto*s=a.second.get();if(s->alternate.empty())continue;s->pixels.swap(s->alternate);s->b.pixels=s->pixels.data();Dirty(s,{0,0,a.first->w,a.first->h});changed++;}cg4k=cgDesired;}cgPending=false;QualityStatus();InvalidateRect(game,nullptr,FALSE);if(logFile){fprintf(logFile,"cg_apply quality=%s source_count=%u failed=%d pending=0 ms=%.3f\n",cg4k?"4k":"base",changed,cgApplyFailed,Ms(t));fflush(logFile);}}
+// Each shadow's quality copies swapped; sizes from the shadow itself, never its engine bitmap, which may be gone by now
+// (11-25: a switch read a freed one and crashed).
+static void ApplyCG(){if(!cgPending||flowWarmStage)return;JoinAll();SettleAll();auto t=Now();unsigned changed=0;if(cgDesired!=cg4k){for(auto&a:shadows){auto*s=a.second.get();if(s->alternate.empty())continue;s->pixels.swap(s->alternate);s->b.pixels=s->pixels.data();Dirty(s,{0,0,s->b.w/4,s->b.h/4});changed++;}cg4k=cgDesired;}cgPending=false;QualityStatus();InvalidateRect(game,nullptr,FALSE);if(logFile){fprintf(logFile,"cg_apply quality=%s source_count=%u failed=%d pending=0 ms=%.3f\n",cg4k?"4k":"base",changed,cgApplyFailed,Ms(t));fflush(logFile);}}
 using LoadFn=Bitmap*(__cdecl*)(const char*);static LoadFn oldLoad,oldLoadDirect;
 static ULONGLONG lastLoadTick=0;   // the last picture the engine asked for (flow.inc: a screen being rebuilt has settled)
 static Bitmap* LoadCommon(LoadFn fn,const char* n){if(nesting)return fn(n);nesting++;HitchTime ht(hLoadMs);LONGLONG engineLoad=hitch?Now():0;Bitmap* b=fn(n);lastLoadTick=GetTickCount64();if(hitch)hEngLoadMs+=Ms(engineLoad);if(probe&&logFile){fprintf(logFile,"load call %s %dx%d\n",n,b?b->w:0,b?b->h:0);fflush(logFile);}{try{bool loaded=false;uint64_t fp=Valid(b)?Fingerprint(b):0;
@@ -312,7 +303,7 @@ static Bitmap* LoadCommon(LoadFn fn,const char* n){if(nesting)return fn(n);nesti
   // both qualities, so there is nothing to decode or copy again (a cached reload cost ~9 ms).
   if(Valid(b)){auto tag=assets.find(b);bool same=tag!=assets.end()&&Key(tag->second.name.c_str())==Key(n)&&tag->second.hash==fp;auto sh=same&&tag->second.hd?shadows.find(b):shadows.end();
    if(!Off(OFF_REUSE)&&sh!=shadows.end()&&(!IsCG(Key(n))||Off(OFF_ALT)||!sh->second->alternate.empty())){loaded=true;hLoadReuse++;sh->second->age=++tick;}else{if(!same)ForgetShadow(b);loaded=LoadHD(b,n,fp);}}
-  if(!loaded&&Valid(b)&&IsCG(Key(n))&&flowWarmStage!=2){cgApplyFailed=true;if(logFile){fprintf(logFile,"required_asset_failed key=%08x name=%s format=%d used=%llu\n",Key(n),n,b->format,used);fflush(logFile);}}if(Valid(b))assets[b]={n,fp,loaded};if(Valid(b)&&!b->format)PrefetchAfter(Key(n));}catch(const std::bad_alloc&){cgApplyFailed=true;if(logFile)fprintf(logFile,"asset allocation fallback\n");}nesting--;}return b;}
+  if(!loaded&&hdPack&&Valid(b)&&IsCG(Key(n))&&flowWarmStage!=2){cgApplyFailed=true;if(logFile){fprintf(logFile,"required_asset_failed key=%08x name=%s format=%d used=%llu\n",Key(n),n,b->format,used);fflush(logFile);}}if(Valid(b))assets[b]={n,fp,loaded};if(Valid(b)&&!b->format)PrefetchAfter(Key(n));}catch(const std::bad_alloc&){cgApplyFailed=true;if(logFile)fprintf(logFile,"asset allocation fallback\n");}nesting--;}return b;}
 static Bitmap* __cdecl Load(const char*n){return LoadCommon(oldLoad,n);}
 static Bitmap* __cdecl LoadDirect(const char*n){return LoadCommon(oldLoadDirect,n);}
 using FreeFn=int(__cdecl*)(Bitmap*,int);static FreeFn oldFree;
@@ -367,60 +358,36 @@ static bool Pair(Bitmap* a,Box* ar,Bitmap* b,Box* br,Shadow*& sa,Shadow*& sb,boo
 // perf only: every top-level blit of one idle chronicle frame (the one after present 150): what does the script redraw?
 static void TraceBlit(char kind,Bitmap*a,const Box&ar,Bitmap*b,const Box&br,int t){if(!perf||!logFile||(pPresent!=150&&!traceFrames&&!traceRecord))return;Bitmap*screen=*(Bitmap**)0x56a6a8;auto named=assets.find(a);auto sa=shadows.find(a),sb=shadows.find(b);bool altA=sa!=shadows.end()&&!sa->second->alternate.empty(),altB=sb!=shadows.end()&&!sb->second->alternate.empty();
  char note[512];sprintf_s(note,"trace %c src=%p %dx%d box=%d,%d,%d,%d dst=%s%p %dx%d at=%d,%d t=%d shadows=%d%d alt=%d%d mask=%d name=%.200s\n",kind,(void*)a,a->w,a->h,ar.x,ar.y,ar.w,ar.h,b==screen?"SCREEN ":"",(void*)b,b->w,b->h,br.x,br.y,t,sa!=shadows.end(),sb!=shadows.end(),altA,altB,a->mask!=nullptr,named!=assets.end()?named->second.name.c_str():"");TraceNote(note);}
-static void __cdecl Copy(Bitmap* a,Box* ar,Bitmap* b,Box* br){Box target{br->x,br->y,ar->w,ar->h};br=&target;if(nesting){oldCopy(a,ar,b,br);return;}TraceBlit('C',a,*ar,b,*br,0);nesting++;HitchTime hook(hHookMs);Shadow *sa=nullptr,*sb=nullptr;bool hd=false,deferred=false;bool cover=a!=b&&a->pixels!=b->pixels&&br->x==0&&br->y==0&&ar->w==b->w&&ar->h==b->h;try{HitchTime pair(hPairMs);hd=Pair(a,ar,b,br,sa,sb,false,false,cover);}catch(const std::bad_alloc&){cgApplyFailed=true;}if(hd){BlitTiming timer('C',ar->w,ar->h);Box x=Scale(*ar),y=Scale(*br);if(!(deferred=Defer('C',a,b,sa,sb,x,y,0))){Banded(oldCopy,nullptr,&sa->b,x,&sb->b,y,0);if(!sa->alternate.empty()||!sb->alternate.empty()){auto aa=AltBitmap(sa),bb=AltBitmap(sb);Banded(oldCopy,nullptr,&aa,x,&bb,y,0);}}sb->blank=false;blits++;}{HitchTime engine(hEngBlitMs);oldCopy(a,ar,b,br);}if(hd){HitchTime snap(hSnapMs);bool carried=!deferred&&HiCarry('C',a,*ar,b,*br,sa,sb,0);Snapshot(sb,b,*br,!deferred&&!carried);if(sa!=sb&&sa->alternate.empty()&&br->x==0&&br->y==0&&ar->w==b->w&&ar->h==b->h&&!sb->alternate.empty())DropAlternate(sb);}nesting--;}
+static void __cdecl Copy(Bitmap* a,Box* ar,Bitmap* b,Box* br){Box target{br->x,br->y,ar->w,ar->h};br=&target;if(nesting){oldCopy(a,ar,b,br);return;}TraceBlit('C',a,*ar,b,*br,0);nesting++;HitchTime hook(hHookMs);Shadow *sa=nullptr,*sb=nullptr;bool hd=false,deferred=false;bool cover=a!=b&&a->pixels!=b->pixels&&br->x==0&&br->y==0&&ar->w==b->w&&ar->h==b->h;try{HitchTime pair(hPairMs);hd=Pair(a,ar,b,br,sa,sb,false,false,cover);}catch(const std::bad_alloc&){cgApplyFailed=true;}if(hd){BlitTiming timer('C',ar->w,ar->h);Box x=Scale(*ar),y=Scale(*br);if(!(deferred=Defer('C',a,b,sa,sb,x,y,0))){Banded(oldCopy,nullptr,&sa->b,x,&sb->b,y,0);if(!sa->alternate.empty()||!sb->alternate.empty()){auto aa=AltBitmap(sa),bb=AltBitmap(sb);Banded(oldCopy,nullptr,&aa,x,&bb,y,0);}}sb->blank=false;blits++;}{HitchTime engine(hEngBlitMs);oldCopy(a,ar,b,br);}if(hd){HitchTime snap(hSnapMs);Snapshot(sb,b,*br);if(sa!=sb&&sa->alternate.empty()&&br->x==0&&br->y==0&&ar->w==b->w&&ar->h==b->h&&!sb->alternate.empty())DropAlternate(sb);}nesting--;}
 static void __cdecl Swap(Bitmap* a,Box* ar,Bitmap* b,Box* br){Box target{br->x,br->y,ar->w,ar->h};br=&target;if(nesting){oldSwap(a,ar,b,br);return;}nesting++;Shadow *sa=nullptr,*sb=nullptr;bool hd=false;try{hd=Pair(a,ar,b,br,sa,sb,true);}catch(const std::bad_alloc&){cgApplyFailed=true;}if(hd){BlitTiming timer('S',ar->w,ar->h);Box x=Scale(*ar),y=Scale(*br);SettleAll();oldSwap(&sa->b,&x,&sb->b,&y);if(!sa->alternate.empty()||!sb->alternate.empty()){auto aa=AltBitmap(sa),bb=AltBitmap(sb);oldSwap(&aa,&x,&bb,&y);}blits++;}oldSwap(a,ar,b,br);if(hd){Snapshot(sa,a,*ar);Snapshot(sb,b,*br);}nesting--;}
 static void AlphaCommon(AlphaFn fn,Bitmap* a,Box* ar,Bitmap* b,Box* br,int alpha){Box target{br->x,br->y,ar->w,ar->h};br=&target;if(nesting){fn(a,ar,b,br,alpha);return;}if(b==*(Bitmap**)0x56a6a8)screenDrawn=true;hAlphas++;
- // the 연표's half-clear screen-wide mark (submenu_マーク, t=128) stays out of the overview pictures
- if(ovCapturing&&b==*(Bitmap**)0x56a6a8){auto it=assets.find(a);if(it!=assets.end()&&it->second.name.rfind("submenu_",0)==0)return;}
  TraceBlit(fn==oldAlpha?'A':'M',a,*ar,b,*br,alpha);nesting++;HitchTime hook(hHookMs);Shadow *sa=nullptr,*sb=nullptr;bool hd=false,deferred=false;try{HitchTime pair(hPairMs);hd=Pair(a,ar,b,br,sa,sb,false,fn==oldMask);}catch(const std::bad_alloc&){cgApplyFailed=true;}if(hd){BlitTiming timer(fn==oldAlpha?'A':'M',ar->w,ar->h);Box x=Scale(*ar),y=Scale(*br);auto blit=[&](Bitmap*p,Bitmap*q){Banded(nullptr,fn,p,x,q,y,alpha);};
-  if(!(deferred=Defer(fn==oldAlpha?'A':'M',a,b,sa,sb,x,y,alpha))){blit(&sa->b,&sb->b);if(!sa->alternate.empty()||!sb->alternate.empty()){auto aa=AltBitmap(sa),bb=AltBitmap(sb);blit(&aa,&bb);}}blits++;}{HitchTime engine(hEngBlitMs);fn(a,ar,b,br,alpha);}if(hd){HitchTime snap(hSnapMs);bool carried=!deferred&&HiCarry(fn==oldAlpha?'A':'M',a,*ar,b,*br,sa,sb,alpha);Snapshot(sb,b,*br,!deferred&&!carried);if(fn==oldMask&&b->mask){auto m=shadows.find(b->mask);if(m!=shadows.end())Snapshot(m->second.get(),b->mask,*br);}}nesting--;}
+  if(!(deferred=Defer(fn==oldAlpha?'A':'M',a,b,sa,sb,x,y,alpha))){blit(&sa->b,&sb->b);if(!sa->alternate.empty()||!sb->alternate.empty()){auto aa=AltBitmap(sa),bb=AltBitmap(sb);blit(&aa,&bb);}}blits++;}{HitchTime engine(hEngBlitMs);fn(a,ar,b,br,alpha);}if(hd){HitchTime snap(hSnapMs);Snapshot(sb,b,*br);if(fn==oldMask&&b->mask){auto m=shadows.find(b->mask);if(m!=shadows.end())Snapshot(m->second.get(),b->mask,*br);}}nesting--;}
 static void __cdecl Alpha(Bitmap*a,Box*x,Bitmap*b,Box*y,int t){AlphaCommon(oldAlpha,a,x,b,y,t);}static void __cdecl Mask(Bitmap*a,Box*x,Bitmap*b,Box*y,int t){AlphaCommon(oldMask,a,x,b,y,t);}
 static void __cdecl Transform(Bitmap*a,Box*x,Bitmap*b,Box*y,double angle,double sx,double sy){if(nesting){oldTransform(a,x,b,y,angle,sx,sy);return;}if(b==*(Bitmap**)0x56a6a8)screenDrawn=true;nesting++;Shadow *sa=nullptr,*sb=nullptr;bool hd=false;try{hd=Pair(a,x,b,y,sa,sb,false,true,false,true);}catch(const std::bad_alloc&){cgApplyFailed=true;}if(hd){if(perf&&logFile&&(y->x<0||y->y<0||y->x+y->w>b->w||y->y+y->h>b->h)){static int count=0;if(count++<32){fprintf(logFile,"transform4k clipped_target src=%dx%d dst=%dx%d box=%d,%d,%d,%d scale=%.3f,%.3f\n",a->w,a->h,b->w,b->h,y->x,y->y,y->w,y->h,sx,sy);fflush(logFile);}}BlitTiming timer('T',x->w,x->h);Box xx=Scale(*x),yy=Scale(*y);SettleAll();oldTransform(&sa->b,&xx,&sb->b,&yy,angle,sx,sy);if(!sa->alternate.empty()||!sb->alternate.empty()){auto aa=AltBitmap(sa),bb=AltBitmap(sb);oldTransform(&aa,&xx,&bb,&yy,angle,sx,sy);}blits++;}oldTransform(a,x,b,y,angle,sx,sy);if(hd){Snapshot(sb,b,*y);if(b->mask){auto m=shadows.find(b->mask);if(m!=shadows.end())Snapshot(m->second.get(),b->mask,*y);}}nesting--;}
 static HWND Game(){return ((HWND(__cdecl*)())0x43aa00)();}
 struct View {int x,y,w,h;};static View Viewport(HWND hwnd){RECT r{};GetClientRect(hwnd,&r);int w=r.right,h=r.bottom;if(w*3>h*4)w=h*4/3;else h=w*3/4;return {(r.right-w)/2,(r.bottom-h)/2,w,h};}
-// 연표 zoom (ChronicleZoom below): the part of the 800x600 page the viewport shows, in logical units, only while the chronicle
-// is open (chronicleOpen, defer.inc). The engine still draws the whole page; presenting and the mouse mapping follow it.
-struct ZoomArea {double x,y,w,h;};static double zoomLevel=1,zoomX=0,zoomY=0;static bool chronicleOpen=false;
-static bool OriginalShown(){return chronicleOriginal&&chronicleOpen&&!ovCapturing;}   // the overview's walk needs the real 4x
-// The 연표 table on the 800x600 page (measured 10-25, tools/probe_chronicle_window.py): row titles x 19..92, column titles
-// y 73..114, body x 95..762 y 114..566 (its 675x503 pages sit at 95,71 partly under the frame). Table units: a body point
-// shown at page (sx,sy) with the chronicle scrolled to (X,Y) is (sx+X, sy+Y); the whole table spans 19..762+xmax, 73..566+ymax.
-static const int TBL_X0=19,TBL_Y0=73,TBL_X1=762,TBL_Y1=566,BODY_X=95,BODY_Y=114;
-// Below 1 the chronicle shows its whole table (overview.inc): ovX/ovY is the top-left of the shown part in table units.
-static bool ovReady=false;static double ovX=0,ovY=0;
-static void OverviewBegin(double zoom,double sx,double sy,double vx,double vy);static void OverviewEnter(double zoom,double sx,double sy,double vx,double vy);
-static void OverviewLeave(double x,double y);static void OverviewFree();static bool OverviewInput(UINT msg,WPARAM wp,LPARAM lp);
-static int OverviewDraw(HDC dc,int x,int y,int w,int h,UINT usage);static HWND zoomButton=nullptr;static const UINT ZOOM_ID=0x7e45;
-static void SyncZoomButton();static void DrawZoomButton(const DRAWITEMSTRUCT*);static void ZoomButtonClick();static void OverviewDump();static void OverviewMore(int notches);
-namespace cproto{void Tick();bool Key(WPARAM);bool Shown();bool Covered();bool LookMessage(HWND,UINT,WPARAM,LPARAM);HWND LookButton();}   // chronicle_proto.inc: the new 연표 prototype (test copies)
-static HWND originalButton=nullptr;static const UINT ORIGINAL_ID=0x7e46;static void SyncOriginalButton();static void DrawOriginalButton(const DRAWITEMSTRUCT*);static void OriginalButtonClick();   // overview.inc
-static bool Zoomed(){return zoomLevel>1&&chronicleOpen;}
-static ZoomArea Zoom(){if(!Zoomed())return {0,0,800,600};return {zoomX,zoomY,800/zoomLevel,600/zoomLevel};}
-static void ToLogical(const View&v,int&x,int&y){auto z=Zoom();x=(int)floor(z.x+double(x-v.x)*z.w/std::max(1,v.w));y=(int)floor(z.y+double(y-v.y)*z.h/std::max(1,v.h));}
-static void ToPhysical(const View&v,LONG&x,LONG&y){auto z=Zoom();x=v.x+(int)ceil((double(x)-z.x)*v.w/z.w);y=v.y+(int)ceil((double(y)-z.y)*v.h/z.h);}
-static BOOL WINAPI Invalidate(HWND h,const RECT* r,BOOL erase){if(r&&h==Game()){auto v=Viewport(h);RECT z{v.x+MulDiv(r->left,v.w,800),v.y+MulDiv(r->top,v.h,600),v.x+(int)ceil(double(r->right)*v.w/800),v.y+(int)ceil(double(r->bottom)*v.h/600)};if(Zoomed())z={v.x,v.y,v.x+v.w,v.y+v.h};return InvalidateRect(h,&z,erase);}return InvalidateRect(h,r,erase);}
-static BOOL WINAPI ToClient(HWND h,LPPOINT p){BOOL ok=ScreenToClient(h,p);if(ok&&h==Game()){auto v=Viewport(h);int x=p->x,y=p->y;ToLogical(v,x,y);p->x=x;p->y=y;if(ovCapturing){p->x=799;p->y=599;}}return ok;}   // while the overview walks the 연표, no cell is under the cursor
+static bool chronicleOpen=false;   // the game's 연표 script is up (defer.inc); the 연표 view (chronicle_proto.inc) covers it
+namespace cproto{void Tick();void Frame();bool Shown();bool Covered();bool MapUp();}   // chronicle_proto.inc: the 연표 view
+static void ToLogical(const View&v,int&x,int&y){x=(int)floor(double(x-v.x)*800/std::max(1,v.w));y=(int)floor(double(y-v.y)*600/std::max(1,v.h));}
+static void ToPhysical(const View&v,LONG&x,LONG&y){x=v.x+(int)ceil(double(x)*v.w/800);y=v.y+(int)ceil(double(y)*v.h/600);}
+static BOOL WINAPI Invalidate(HWND h,const RECT* r,BOOL erase){if(r&&h==Game()){auto v=Viewport(h);RECT z{v.x+MulDiv(r->left,v.w,800),v.y+MulDiv(r->top,v.h,600),v.x+(int)ceil(double(r->right)*v.w/800),v.y+(int)ceil(double(r->bottom)*v.h/600)};return InvalidateRect(h,&z,erase);}return InvalidateRect(h,r,erase);}
+static BOOL WINAPI ToClient(HWND h,LPPOINT p){BOOL ok=ScreenToClient(h,p);if(ok&&h==Game()){auto v=Viewport(h);int x=p->x,y=p->y;ToLogical(v,x,y);p->x=x;p->y=y;}return ok;}
 static BOOL WINAPI ToScreen(HWND h,LPPOINT p){if(h==Game()){auto v=Viewport(h);ToPhysical(v,p->x,p->y);}return ClientToScreen(h,p);}
 // The chronicle drags with the cursor clipped to ClientToScreen(0,0) plus the engine's 800x600 size, which in HD was an
 // 800x600 box of physical pixels at the viewport's corner. Map the logical box onto the viewport. Probe runs never clip.
 static BOOL WINAPI ClipToGame(const RECT* r){HWND g=Game();if(!r||!g)return ClipCursor(r);POINT o{0,0};ToScreen(g,&o);POINT a{r->left-o.x,r->top-o.y},b{r->right-o.x+1,r->bottom-o.y+1};ToScreen(g,&a);ToScreen(g,&b);RECT s{a.x,a.y,b.x,b.y};
- if(Zoomed()){auto v=Viewport(g);POINT c{v.x,v.y};ClientToScreen(g,&c);RECT seen{c.x,c.y,c.x+v.w,c.y+v.h};IntersectRect(&s,&s,&seen);}   // zoomed, the page is wider than the window
  if(logFile){fprintf(logFile,"clip_cursor logical=%ld,%ld,%ld,%ld screen=%ld,%ld,%ld,%ld\n",r->left-o.x,r->top-o.y,r->right-o.x+1,r->bottom-o.y+1,s.left,s.top,s.right,s.bottom);fflush(logFile);}
  return probe?TRUE:ClipCursor(&s);}
 // Legacy input callback 41b560 reads WM_MOUSEMOVE LPARAM directly at 41ba00.
 // It rejects physical coordinates >=800x600 before hit testing; convert at this consumer.
 static bool FCBlockInput(UINT);
-// 연표 scrolls by drag and PgUp/PgDn only: its $mk_stat (0x42c080) reads keys 0x82 0x83 0x88 0x21 0x22. While its frame art
-// is on screen (chronicleShown, defer.inc) the arrow keys move it by one column (128) / one PgUp step (88), through the glide
-// targets the chronicle already uses to move to a newly opened event (30 per loop): x $4d7f11ee (max $704d8d29), y
-// $b1fffe23 (max $d95c0a13), targets $1d19c016 / $dc971fd6 (-99 = idle). The wheel goes to the engine untouched: it moved
-// the chronicle up/down here for a day, and the player then missed the wheel's zoom (10-25).
-static bool chronicleShown=false;static bool ChronicleScroll(UINT msg,WPARAM wp);static bool ChronicleZoom(UINT msg,WPARAM wp,LPARAM lp);
+static bool ConsoleKey(UINT msg,WPARAM wp,LPARAM lp);   // below, after the VM variables
+static bool BacklogKey(UINT msg,WPARAM wp,LPARAM lp);static void BacklogJump();static void BacklogLeft();   // backlog.inc
 using InputFn=int(__cdecl*)(HWND,UINT,WPARAM,LPARAM);static InputFn oldInput;
 static int __cdecl Input(HWND h,UINT msg,WPARAM wp,LPARAM lp){
  if(h==Game()&&FCBlockInput(msg))return 1;
- if(h==Game()&&ovCapturing&&((msg>=WM_KEYFIRST&&msg<=WM_KEYLAST)||(msg>=WM_MOUSEFIRST&&msg<=WM_MOUSELAST)))return 1;   // the overview is moving the chronicle around
- if(h==Game()&&(ChronicleZoom(msg,wp,lp)||OverviewInput(msg,wp,lp)||ChronicleScroll(msg,wp)))return 1;
+ if(h==Game()&&(BacklogKey(msg,wp,lp)||ConsoleKey(msg,wp,lp)))return 1;
  if(h==Game()&&((msg>=WM_MOUSEMOVE&&msg<=WM_MBUTTONDBLCLK)||(msg>=WM_XBUTTONDOWN&&msg<=WM_XBUTTONDBLCLK))){
   auto v=Viewport(h);int x=(short)LOWORD(lp),y=(short)HIWORD(lp);
   ToLogical(v,x,y);
@@ -439,56 +406,67 @@ static Variable* ReviewVar(uint32_t hash){if(!reviewEnabled)return nullptr;for(u
 static Variable reviewChronicle{0x8763b40au,0,0,-1};
 static Variable* ReviewChronicle(uint32_t hash){if(hash!=reviewChronicle.hash)return nullptr;reviewChronicle.value=reviewEnabled?~3:-1;return &reviewChronicle;}
 static Variable* FCVar(uint32_t,const Variable*);
+static bool FCReplaying();   // flow.inc: a story flow replay is on
 using VarFn=Variable*(__cdecl*)(Variable*,short*);using VarHashFn=Variable*(__cdecl*)(uint32_t);static VarFn oldVarFind,oldVarWrite;static VarHashFn oldVarHash;
-static Variable* __cdecl VarFind(Variable*v,short*index){if(v&&v->scope==0){if(auto p=FCVar(v->hash,nullptr))return p;if(v->hash==flowFast.hash)return &flowFast;if(v->hash==flowMark.hash)return &flowMark;if(v->hash==configVisibleVar.hash)return &configVisibleVar;if(auto p=ReviewVar(v->hash))return p;if(auto p=ReviewChronicle(v->hash))return p;}return oldVarFind(v,index);}
-static Variable* __cdecl VarWrite(Variable*v,short*index){if(v&&v->scope==0){if(auto p=FCVar(v->hash,v))return p;if(v->hash==flowFast.hash){flowFast.value=v->value;flowWarmStage=v->value;return &flowFast;}if(v->hash==flowMark.hash){flowMark.value=v->value;flowArriveTick=GetTickCount64();if(v->value>0){SetWindowTextW(Game(),L"레콘키스타 · 검수용 재생 (F11: 이야기 지도)");if(forceStartupFullscreen){forceStartupFullscreen=false;PostMessageW(Game(),WM_KEYDOWN,VK_F4,0);}}if(logFile){fprintf(logFile,"flow_arrived=%d fast=%d\n",v->value,flowFast.value);fflush(logFile);}return &flowMark;}if(v->hash==configVisibleVar.hash){configVisibleVar.value=v->value;PostMessageW(Game(),WM_APP+81,0,0);return &configVisibleVar;}if(auto p=ReviewVar(v->hash))return p;}return oldVarWrite(v,index);}
+static void ChoiceAtWait(Variable*v);         // a choice waiting for the pause loop (below)
+static Variable* __cdecl VarFind(Variable*v,short*index){if(v&&v->scope==0){if(auto p=FCVar(v->hash,nullptr))return p;if(v->hash==flowFast.hash)return &flowFast;if(v->hash==flowMark.hash)return &flowMark;if(v->hash==configVisibleVar.hash)return &configVisibleVar;if(auto p=ReviewVar(v->hash))return p;if(auto p=ReviewChronicle(v->hash))return p;}Variable*p=oldVarFind(v,index);ChoiceAtWait(p);return p;}
+static bool MapTabPressed(const Variable*v);   // the text box's 「지도」 button (below)
+static void ReplayNoSave(Variable*v);         // a save or load chosen in a replay (below)
+static Variable* __cdecl VarWrite(Variable*v,short*index){if(MapTabPressed(v))return oldVarWrite(v,index);ReplayNoSave(v);if(v&&v->scope==0){if(auto p=FCVar(v->hash,v))return p;if(v->hash==flowFast.hash){flowFast.value=v->value;flowWarmStage=v->value;return &flowFast;}if(v->hash==flowMark.hash){flowMark.value=v->value;flowArriveTick=GetTickCount64();if(v->value>0){SetWindowTextW(Game(),L"레콘키스타 · 검수용 재생 (F11: 이야기 흐름)");if(forceStartupFullscreen){forceStartupFullscreen=false;PostMessageW(Game(),WM_KEYDOWN,VK_F4,0);}}if(logFile){fprintf(logFile,"flow_arrived=%d fast=%d\n",v->value,flowFast.value);fflush(logFile);}return &flowMark;}if(v->hash==configVisibleVar.hash){configVisibleVar.value=v->value;PostMessageW(Game(),WM_APP+81,0,0);return &configVisibleVar;}if(auto p=ReviewVar(v->hash))return p;}return oldVarWrite(v,index);}
 static Variable* __cdecl VarHash(uint32_t hash){if(auto p=FCVar(hash,nullptr))return p;if(hash==flowFast.hash)return &flowFast;if(hash==flowMark.hash)return &flowMark;if(hash==configVisibleVar.hash)return &configVisibleVar;if(auto p=ReviewVar(hash))return p;if(auto p=ReviewChronicle(hash))return p;return oldVarHash(hash);}
+static Variable* VarOf(uint32_t hash){return oldVarHash?oldVarHash(hash):nullptr;}   // a VM variable by its hash, the engine's own lookup
+// The text box's buttons by key (11-25, the user: 「플레이 창에서 단축키로 게임 조작 가능하게. 지금은 하단 커맨드들은
+// 마우스로만 작동해」): a key is a choice the way console.mjo's own non-button handlers ($lclick/$rclick/$mroll@CONSOLE)
+// make one: @ret the button's id, @is_select 2. The pause loop then runs that button's case; with 2 (not a button's 1) it
+// skips the press and release art, which reads the hovered button's @no/@lx/@ly (a 1 without a hover crashed the engine,
+// 11-25). Only while the pause loop waits (@is_select 0, set_pausebutton_menu). S is console.mjo's case 12 (tools/
+// build_console.py: the next empty slot, as the save menu numbers them). M opens the story map.
+// The text box's 「지도」 button (tools/build_console.py: console.mjo's button 11, left of 퀵 저장): its $click@CONSOLE writes
+// @ret 11 after @is_select 1. That choice is taken back (@is_select 0, the pause loop goes on waiting) and the story map
+// opens through the map's own menu command, once the script has returned to its wait.
+static bool MapTabPressed(const Variable*v){if(!v||v->hash!=0xcaceeb7fu||v->value!=11)return false;if(Variable*sel=VarOf(0x405ba90fu))sel->value=0;
+ PostMessageW(Game(),WM_COMMAND,0x7e43,0);if(logFile){fprintf(logFile,"console_map_tab\n");fflush(logFile);}return true;}
+static void OpenFlowChart();
+// No saving or loading during a story flow replay (11-25, the user: 「다시보기에선 세이브 로드 기능을 비활성화 시키는게
+// 좋겠어」): the text box's save and load choices (불러오기 1, 퀵 저장 8, 퀵 로드 9, 저장 12; by button, $click@CONSOLE's
+// @ret, or by key, ConsoleChoose) become case 13, where the game's own message box says they cannot be used now
+// (tools/build_console.py save_case).
+static bool SaveLoadChoice(int id){return id==1||id==8||id==9||id==12;}
+static void ReplayNoSave(Variable*v){if(!v||v->hash!=0xcaceeb7fu||!SaveLoadChoice(v->value)||!FCReplaying())return;if(logFile){fprintf(logFile,"console_replay_no_save id=%d%c",v->value,10);fflush(logFile);}v->value=13;}
+#include "auto_rate.inc"
+static const struct ConsoleKeyButton{WPARAM vk;int id;}consoleKeys[]={{'S',12},{'Q',8},{'W',9},{'L',1},{'A',2},{VK_PRIOR,6},{VK_ESCAPE,7}};   // 빈 칸 저장, 퀵 저장, 퀵 로드, 불러오기, 자동, 기록, 설정 (written on the buttons, tools/build_console.py LABELS)
+// A choice made for the pause loop: now if it waits (@is_select 0), else, if later is asked (the story map's 「연표」: the
+// map closes while the script is still on its way back to the loop), at its next wait: when the loop reads @is_select 0
+// (VarFind; only the pause loop reads it, console.mjo 1fd318c6), that 0 becomes the choice, within 3 s. (Not at the write of
+// that 0: on 11-25 a choice put there was gone
+// again before the loop read it.)
+static int choiceLater=0;static ULONGLONG choiceAt=0;
+static bool ConsoleChoose(int id,bool later){Variable*sel=VarOf(0x405ba90fu),*ret=VarOf(0xcaceeb7fu);if(!sel||!ret)return false;if(SaveLoadChoice(id)&&FCReplaying())id=13;
+ if(sel->value==0){ret->value=id;sel->value=2;return true;}if(!later)return false;choiceLater=id;choiceAt=GetTickCount64();return true;}
+static void ChoiceAtWait(Variable*v){if(!v||v->hash!=0x405ba90fu||v->value!=0)return;BacklogLeft();if(!choiceLater)return;int id=choiceLater;choiceLater=0;if(GetTickCount64()-choiceAt>3000)return;
+ if(Variable*ret=VarOf(0xcaceeb7fu)){ret->value=id;v->value=2;if(logFile){fprintf(logFile,"console_choice id=%d at_wait%c",id,10);fflush(logFile);}}}
+static bool ConsoleKey(UINT msg,WPARAM wp,LPARAM lp){if(msg!=WM_KEYDOWN||(lp&(1L<<30)))return false;
+ if(wp=='M'){OpenFlowChart();return true;}
+ if(wp=='A'&&AutoOn()){AutoRateStep();return true;}   // auto runs: its rate (auto_rate.inc)
+ for(auto&k:consoleKeys){if(k.vk!=wp)continue;if(!ConsoleChoose(k.id,false))return false;if(logFile){fprintf(logFile,"console_key vk=%02x id=%d%c",unsigned(wp),k.id,10);fflush(logFile);}return true;}
+ return false;}
 // The chronicle's scroll position (x $4d7f11ee max $704d8d29, y $b1fffe23 max $d95c0a13) set at once, any glide stopped.
 static bool ChroniclePosition(int*x,int*y,int*xmax,int*ymax){if(!oldVarHash)return false;Variable *vx=oldVarHash(0x4d7f11eeu),*vy=oldVarHash(0xb1fffe23u),*mx=oldVarHash(0x704d8d29u),*my=oldVarHash(0xd95c0a13u);
  if(!vx||!vy||!mx||!my)return false;if(x)*x=vx->value;if(y)*y=vy->value;if(xmax)*xmax=mx->value;if(ymax)*ymax=my->value;return true;}
 static bool ChronicleMoveTo(int x,int y){if(!oldVarHash)return false;Variable *vx=oldVarHash(0x4d7f11eeu),*vy=oldVarHash(0xb1fffe23u),*mx=oldVarHash(0x704d8d29u),*my=oldVarHash(0xd95c0a13u),*tx=oldVarHash(0x1d19c016u),*ty=oldVarHash(0xdc971fd6u);
  if(!vx||!vy||!mx||!my||!tx||!ty)return false;vx->value=std::clamp(x,0,std::max(0,mx->value));vy->value=std::clamp(y,0,std::max(0,my->value));tx->value=ty->value=-99;return true;}
-// 연표 arrow keys (see above Input): ←→ one column, ↑↓ one PgUp step.
-static bool ChronicleScroll(UINT msg,WPARAM wp){
- if(!chronicleOpen||!oldVarHash)return false;int dx=0,dy=0;
- if(msg==WM_KEYDOWN&&(wp==VK_LEFT||wp==VK_RIGHT))dx=wp==VK_LEFT?-128:128;
- else if(msg==WM_KEYDOWN&&(wp==VK_UP||wp==VK_DOWN))dy=wp==VK_UP?-88:88;
- else return false;
- Variable *x=oldVarHash(0x4d7f11eeu),*y=oldVarHash(0xb1fffe23u),*xm=oldVarHash(0x704d8d29u),*ym=oldVarHash(0xd95c0a13u),*tx=oldVarHash(0x1d19c016u),*ty=oldVarHash(0xdc971fd6u);
- if(!x||!y||!xm||!ym||!tx||!ty)return false;
- bool gliding=tx->value>=0&&ty->value>=0;int bx=gliding?tx->value:x->value,by=gliding?ty->value:y->value;
- tx->value=std::clamp(bx+dx,0,std::max(0,xm->value));ty->value=std::clamp(by+dy,0,std::max(0,ym->value));
- if(logFile&&(probe||perf)){fprintf(logFile,"chronicle_scroll msg=%04x at=%d,%d target=%d,%d max=%d,%d\n",msg,x->value,y->value,tx->value,ty->value,xm->value,ym->value);fflush(logFile);}
- return true;}
-// 연표 wheel zoom (10-25, user: 「휠 위로는 커서 자리를 크게, 아래로는 원래 크기까지」; the original chronicle reads no wheel):
-// x1.25 a notch up to x4 around the cursor, the point under it staying put. Below the whole page (user: 「원본에서 작아지게」,
-// 「원래 크기로 돌아오는 버튼도」) it goes on into the whole table (overview.inc) down to where all of it fits. Leaving the
-// chronicle resets it (defer.inc FinishFrame). Zoomed frames are scaled up with cubic, so the 4x pixels do not show.
-static int zoomRest=0;
-static bool ChronicleZoom(UINT msg,WPARAM wp,LPARAM lp){
- if(msg!=WM_MOUSEWHEEL||!chronicleOpen)return false;zoomRest+=(short)HIWORD(wp);int notches=zoomRest/WHEEL_DELTA;zoomRest%=WHEEL_DELTA;if(!notches)return true;
- if(ovCapturing){OverviewMore(notches);return true;}   // turned while the table is being collected: applied when it is shown
- HWND g=Game();POINT p{(short)LOWORD(lp),(short)HIWORD(lp)};ScreenToClient(g,&p);auto v=Viewport(g);auto z=Zoom();
- double fx=std::clamp(double(p.x-v.x)/std::max(1,v.w),0.0,1.0),fy=std::clamp(double(p.y-v.y)/std::max(1,v.h),0.0,1.0),lx=z.x+fx*z.w,ly=z.y+fy*z.h,sx=800*fx,sy=600*fy;
- double target=zoomLevel*pow(1.25,notches);
- if(zoomLevel<1){double vx=ovX+(sx-TBL_X0)/zoomLevel,vy=ovY+(sy-TBL_Y0)/zoomLevel;   // the table point under the cursor stays put
-  if(target>=0.999)OverviewLeave(vx-sx,vy-sy);else OverviewEnter(target,sx,sy,vx,vy);}
- else if(target<0.999){int X=0,Y=0;ChroniclePosition(&X,&Y,nullptr,nullptr);zoomLevel=1;zoomX=zoomY=0;   // lx+X: the page point under the cursor, in table units
-  if(ovReady)OverviewEnter(target,sx,sy,lx+X,ly+Y);else OverviewBegin(target,sx,sy,lx+X,ly+Y);}
- else{zoomLevel=std::clamp(target,1.0,4.0);if(zoomLevel<1.001)zoomLevel=1;double w=800/zoomLevel,h=600/zoomLevel;zoomX=std::clamp(lx-fx*w,0.0,800-w);zoomY=std::clamp(ly-fy*h,0.0,600-h);}
- InvalidateRect(g,nullptr,FALSE);
- if(logFile){fprintf(logFile,"chronicle_zoom level=%.4f area=%.2f,%.2f,%.2f,%.2f at=%ld,%ld overview=%.1f,%.1f\n",zoomLevel,zoomX,zoomY,800/std::max(1.0,zoomLevel),600/std::max(1.0,zoomLevel),p.x,p.y,ovX,ovY);fflush(logFile);}
- return true;}
 using VoidFn=void(__cdecl*)();static VoidFn oldSeenGet,oldSeenSet;
 static void __cdecl SeenGet(){if(reviewEnabled){((void(__cdecl*)(int))0x41c760)(1);return;}oldSeenGet();}
 static void __cdecl SeenSet(){if(reviewEnabled){((void(__cdecl*)(int))0x41c760)(0);return;}oldSeenSet();}
 
 #include "compare.inc"
+// The story map's short name on the 연표 / map switch (11-25, the user: 「지도는 적당한 단어가 아니다」)
+static const wchar_t FLOW_WORD[]=L"흐름";
 #include "flow.inc"
 #include "movie.inc"
 static bool FCBlockInput(UINT m){return fcOpen&&FCInputMessage(m);}
 
-static void AddReviewMenu(){if(!oldMenu)return;HMENU m=GetSubMenu(oldMenu,0);if(!m)return;reviewMenu=m;if(GetMenuState(m,0x7e43,MF_BYCOMMAND)==UINT(-1))AppendMenuW(m,MF_STRING|MF_ENABLED,0x7e43,L"이야기 지도\tF11");if(GetMenuState(m,REVIEW_ID,MF_BYCOMMAND)==UINT(-1)){AppendMenuW(m,MF_SEPARATOR,0,nullptr);AppendMenuW(m,MF_STRING|MF_ENABLED,REVIEW_ID,L"검수용 모든 콘텐츠 개방\tCtrl+F10");}CheckMenuItem(m,REVIEW_ID,MF_BYCOMMAND|(reviewEnabled?MF_CHECKED:MF_UNCHECKED));}
+static void AddReviewMenu(){if(!oldMenu)return;HMENU m=GetSubMenu(oldMenu,0);if(!m)return;reviewMenu=m;if(GetMenuState(m,0x7e43,MF_BYCOMMAND)==UINT(-1))AppendMenuW(m,MF_STRING|MF_ENABLED,0x7e43,L"이야기 흐름\tF11");if(GetMenuState(m,REVIEW_ID,MF_BYCOMMAND)==UINT(-1)){AppendMenuW(m,MF_SEPARATOR,0,nullptr);AppendMenuW(m,MF_STRING|MF_ENABLED,REVIEW_ID,L"검수용 모든 콘텐츠 개방\tCtrl+F10");}CheckMenuItem(m,REVIEW_ID,MF_BYCOMMAND|(reviewEnabled?MF_CHECKED:MF_UNCHECKED));}
 static bool SetReview(bool enabled){Init();wchar_t path[MAX_PATH];swprintf_s(path,L"%s\\review-unlock.enabled",root);
  if(enabled){HANDLE h=CreateFileW(path,GENERIC_WRITE,FILE_SHARE_READ,nullptr,CREATE_ALWAYS,FILE_ATTRIBUTE_NORMAL,nullptr);if(h==INVALID_HANDLE_VALUE)return false;DWORD written=0;BOOL ok=WriteFile(h,"1\r\n",3,&written,nullptr);CloseHandle(h);if(!ok||written!=3){DeleteFileW(path);return false;}}
  else if(!DeleteFileW(path)&&GetLastError()!=ERROR_FILE_NOT_FOUND)return false;
@@ -497,8 +475,9 @@ static void ToggleReview(){if(!SetReview(!reviewEnabled)){MessageBoxW(Game(),L"�
 
 
 // A native owner-drawn child button consumes its own press/release/capture events.
-// Config's private VM flag is emitted only while its event loop is active.
-static bool ReviewButtonWanted(){return configVisibleVar.value!=0;}
+// Config's private VM flag is emitted only while its event loop is active. Not while the story map is over it (11-25: opened
+// from the config screen, the map had 「CG·메뉴」 and 「모든 콘텐츠 개방」 left on top of it).
+static bool ReviewButtonWanted(){return configVisibleVar.value!=0&&!fcOpen;}
 static WNDPROC oldReviewButtonProc=nullptr;
 static LRESULT CALLBACK ReviewButtonProc(HWND h,UINT msg,WPARAM wp,LPARAM lp){
  if((msg==WM_KEYDOWN||msg==WM_KEYUP||msg==WM_SYSKEYDOWN||msg==WM_SYSKEYUP)&&wp!=VK_SPACE)return SendMessageW(GetParent(h),msg,wp,lp);
@@ -543,8 +522,8 @@ static void DrawReviewButton(const DRAWITEMSTRUCT* di){
  RestoreDC(di->hDC,saved);
 }
 #include "quality.inc"
-#include "storymap_button.inc"
-static void CALLBACK ReviewButtonTimer(HWND,UINT,UINT_PTR,DWORD){SyncReviewButton();SyncQualityButton();SyncStoryMapButton();SyncZoomButton();SyncOriginalButton();cproto::Tick();}
+#include "config_buttons.inc"
+static void CALLBACK ReviewButtonTimer(HWND,UINT,UINT_PTR,DWORD){SyncReviewButton();SyncQualityButton();SyncConfigButtons();cproto::Tick();FCWarmStart();}
 
 static void CALLBACK ProbeTimer(HWND,UINT,UINT_PTR,DWORD);
 static RECT lastModeRect{},lastMonitorRect{};static HMONITOR lastModeMonitor=nullptr;
@@ -553,7 +532,7 @@ static void ApplyDisplayMode(int full,bool honorStartup){Init();SettleAll();auto
  *(int*)0x56ac78=0;
  if(fullscreen){desired=mi.rcMonitor;SetMenu(game,nullptr);SetWindowLongA(game,GWL_STYLE,WS_POPUP|WS_CLIPCHILDREN|(probe?0:WS_VISIBLE));SetWindowPos(game,HWND_TOP,probe?-20000:mi.rcMonitor.left,probe?-20000:mi.rcMonitor.top,mi.rcMonitor.right-mi.rcMonitor.left,mi.rcMonitor.bottom-mi.rcMonitor.top,SWP_FRAMECHANGED|SWP_NOACTIVATE|SWP_NOREDRAW);}
  else{SetWindowLongA(game,GWL_STYLE,(probe?(oldStyle&~WS_VISIBLE):oldStyle)|WS_CLIPCHILDREN);SetMenu(game,oldMenu);RECT rc{0,0,1600,1200};int maxh=mi.rcWork.bottom-mi.rcWork.top-80;if(rc.bottom>maxh){rc.bottom=maxh;rc.right=maxh*4/3;}AdjustWindowRect(&rc,oldStyle,oldMenu!=nullptr);desired={mi.rcWork.left+40,mi.rcWork.top+30,mi.rcWork.left+40+rc.right-rc.left,mi.rcWork.top+30+rc.bottom-rc.top};SetWindowPos(game,HWND_NOTOPMOST,probe?-20000:desired.left,probe?-20000:desired.top,rc.right-rc.left,rc.bottom-rc.top,SWP_FRAMECHANGED|SWP_NOACTIVATE|SWP_NOREDRAW);}
- if(perf&&logFile){fprintf(logFile,"perf_mode request=%d serial=%u winapi_ms=%.3f\n",full,pMode,Ms(tmode));fflush(logFile);}GetWindowRect(game,&lastModeRect);lastModeMonitor=modeMonitor;lastMonitorRect=mi.rcMonitor;if(fcOpen&&fcWindow){RECT cr{};GetClientRect(game,&cr);MoveWindow(fcWindow,0,0,cr.right,cr.bottom,TRUE);}SyncReviewButton();SyncQualityButton();SyncStoryMapButton();FitMovie();InvalidateRect(game,nullptr,FALSE);if(probe)SetTimer(game,0x4844,2500,ProbeTimer);if(logFile){auto v=Viewport(game);RECT cr{};GetClientRect(game,&cr);fprintf(logFile,"mode full=%d viewport=%d,%d,%d,%d physical=%ldx%ld monitor=%ld,%ld,%ld,%ld cg4k=%d\n",full,v.x,v.y,v.w,v.h,cr.right,cr.bottom,mi.rcMonitor.left,mi.rcMonitor.top,mi.rcMonitor.right,mi.rcMonitor.bottom,cg4k);fflush(logFile);}}
+ if(perf&&logFile){fprintf(logFile,"perf_mode request=%d serial=%u winapi_ms=%.3f\n",full,pMode,Ms(tmode));fflush(logFile);}GetWindowRect(game,&lastModeRect);lastModeMonitor=modeMonitor;lastMonitorRect=mi.rcMonitor;if(fcOpen&&fcWindow){RECT cr{};GetClientRect(game,&cr);MoveWindow(fcWindow,0,0,cr.right,cr.bottom,TRUE);}SyncReviewButton();SyncQualityButton();SyncConfigButtons();FitMovie();InvalidateRect(game,nullptr,FALSE);if(probe)SetTimer(game,0x4844,2500,ProbeTimer);if(logFile){auto v=Viewport(game);RECT cr{};GetClientRect(game,&cr);fprintf(logFile,"mode full=%d viewport=%d,%d,%d,%d physical=%ldx%ld monitor=%ld,%ld,%ld,%ld cg4k=%d\n",full,v.x,v.y,v.w,v.h,cr.right,cr.bottom,mi.rcMonitor.left,mi.rcMonitor.top,mi.rcMonitor.right,mi.rcMonitor.bottom,cg4k);fflush(logFile);}}
 // Engine/user mode requests own the one-shot startup override; display refits must not consume it.
 static void __cdecl Mode(int full){ApplyDisplayMode(full,true);}
 // Refit after a display-mode change. Defer until the current Windows message has
@@ -564,42 +543,35 @@ static void QueueDisplayFit(HWND h){if(!displayFitQueued)displayFitQueued=PostMe
 // Suppress only that handler's legacy sizing branch, leaving other callbacks and normal window moves intact.
 static int __cdecl GetMode(){return fullscreen?1:0;}
 using LayoutFn=int(__cdecl*)(HWND,UINT,WPARAM,LPARAM);static LayoutFn oldLayout;
-// 연표 원래 화면: F8 in the 연표, or its switch (overview.inc), turns it on or off at once and remembers it; after F8 a
-// label says which for two seconds (the switch shows it itself).
-static void ToggleOriginal(bool label=true){Init();chronicleOriginal=!chronicleOriginal;wchar_t path[MAX_PATH];swprintf_s(path,L"%s\\chronicle-original.enabled",root);
- if(chronicleOriginal){HANDLE f=CreateFileW(path,GENERIC_WRITE,FILE_SHARE_READ,nullptr,CREATE_ALWAYS,FILE_ATTRIBUTE_NORMAL,nullptr);if(f!=INVALID_HANDLE_VALUE){DWORD n=0;WriteFile(f,"1\r\n",3,&n,nullptr);CloseHandle(f);}}
- else DeleteFileW(path);
- originalLabelUntil=label?GetTickCount64()+2000:0;if(logFile){fprintf(logFile,"chronicle_original=%d by=%s\n",chronicleOriginal,label?"f8":"switch");fflush(logFile);}
- if(originalButton)InvalidateRect(originalButton,nullptr,FALSE);}
 static int __cdecl Layout(HWND h,UINT msg,WPARAM wp,LPARAM lp){
  if(displayConfigured&&h==Game()){
   if(msg==WM_DISPLAYFIT){displayFitQueued=false;if(fullscreen&&!IsIconic(h))ApplyDisplayMode(1,false);return 1;}
   if(fullscreen&&(msg==WM_DISPLAYCHANGE||msg==WM_DPICHANGED||(msg==WM_ACTIVATEAPP&&wp))){
    QueueDisplayFit(h);if(msg==WM_DISPLAYCHANGE||msg==WM_DPICHANGED)return 1;
   }
-  if(msg==WM_KEYDOWN&&!(lp&(1L<<30))&&cproto::Key(wp))return 1;   // F7: the new 연표 prototype (RECON_CHRON_PROTO=1)
-  if((msg==WM_KEYDOWN||msg==WM_SYSKEYDOWN)&&wp==VK_F8&&chronicleOpen&&!fcOpen){if(!(lp&(1L<<30)))ToggleOriginal();return 1;}   // only in the 연표; elsewhere F8 is the game's
-  if(msg==WM_DRAWITEM&&wp==ORIGINAL_ID&&lp){DrawOriginalButton((const DRAWITEMSTRUCT*)lp);return 1;}
-  if(cproto::LookMessage(h,msg,wp,lp))return 1;   // the config screen's 「연표: 새 모양 / 원래 모양」
-  if(msg==WM_COMMAND&&LOWORD(wp)==ORIGINAL_ID&&HIWORD(wp)==BN_CLICKED&&(HWND)lp==originalButton){OriginalButtonClick();SetFocus(h);return 1;}
-  if(msg==WM_APP+81){SyncReviewButton();SyncQualityButton();SyncStoryMapButton();return 1;}
+  if(msg==WM_APP+81){SyncReviewButton();SyncQualityButton();SyncConfigButtons();return 1;}
+  if(msg==WM_APP+82){BacklogJump();return 1;}   // backlog.inc: from the 기록
   if(perf&&msg==WM_APP+80){PerfCommand(h,wp);return 1;}
   if(perf&&msg==WM_APP+84){DumpVar(uint32_t(wp));return 1;}   // tests: a VM variable and what it points at
   if(perf&&msg==WM_APP+85){DumpElem(uint32_t(wp),int(HIWORD(lp)),int(LOWORD(lp)));return 1;}   // tests: one element of a VM array
   if(perf&&msg==WM_APP+83){bool ok=ChronicleMoveTo(int(wp),int(lp));if(logFile){int x=0,y=0,mx=0,my=0;ChroniclePosition(&x,&y,&mx,&my);fprintf(logFile,"chronicle_moved ok=%d at=%d,%d max=%d,%d\n",ok,x,y,mx,my);fflush(logFile);}return 1;}   // tests: put the chronicle at x,y
   if(fcOpen&&FCInputMessage(msg))return 1;
-  if(msg==WM_DRAWITEM&&wp==0x7e43&&lp){DrawStoryMapButton((const DRAWITEMSTRUCT*)lp);return 1;}
+  if(ConfigButtonMessage(h,msg,wp,lp))return 1;
   if(msg==WM_DRAWITEM&&wp==QUALITY_ID&&lp){DrawQualityButton((const DRAWITEMSTRUCT*)lp);return 1;}
   if(msg==WM_COMMAND&&LOWORD(wp)==QUALITY_ID&&HIWORD(wp)==BN_CLICKED&&(HWND)lp==qualityButton){ToggleQuality();SetFocus(h);return 1;}
   if(msg==WM_DRAWITEM&&wp==REVIEW_BUTTON_ID&&lp){DrawReviewButton((const DRAWITEMSTRUCT*)lp);return 1;}
-  if(msg==WM_DRAWITEM&&wp==ZOOM_ID&&lp){DrawZoomButton((const DRAWITEMSTRUCT*)lp);return 1;}
-  if(msg==WM_COMMAND&&LOWORD(wp)==ZOOM_ID&&HIWORD(wp)==BN_CLICKED&&(HWND)lp==zoomButton){ZoomButtonClick();SetFocus(h);return 1;}
   if(msg==WM_COMMAND&&LOWORD(wp)==REVIEW_BUTTON_ID&&HIWORD(wp)==BN_CLICKED&&(HWND)lp==reviewButton){ToggleReview();SyncReviewButton();InvalidateRect(reviewButton,nullptr,FALSE);UpdateWindow(reviewButton);SetFocus(h);return 1;}
   if((msg==WM_COMMAND&&LOWORD(wp)==0x7e43)||((msg==WM_KEYDOWN||msg==WM_SYSKEYDOWN)&&wp==VK_F11)){if(msg==WM_COMMAND||!(lp&(1L<<30)))OpenFlowChart();return 1;}
   if(msg==WM_COMMAND&&LOWORD(wp)==REVIEW_ID){ToggleReview();return 1;}
   if((msg==WM_KEYDOWN||msg==WM_SYSKEYDOWN)&&wp==VK_F10&&(GetKeyState(VK_CONTROL)&0x8000)){if(!(lp&(1L<<30)))ToggleReview();return 1;}
   if(msg==WM_WINDOWPOSCHANGING)return 0;
   if(msg==WM_KEYDOWN&&wp==VK_F4){if(!(lp&(1L<<30)))Mode(1);return 1;}
+  // the window menu's 「전체 화면」/「창 모드」 (40002/40003) as F4/Alt+Enter: the engine's own handler only stretched the window
+  // to the screen, title and menu kept (11-25, the user: 「게임 프로그램 상단의 전체 화면을 누르면 옵션의 전체 화면과 달리」)
+  if(msg==WM_COMMAND&&(LOWORD(wp)==40002||LOWORD(wp)==40003)){Mode(LOWORD(wp)==40002);return 1;}
+  // the title bar's maximize button (and a double click on the title bar) is the same full screen: Windows' own maximize
+  // kept the title bar and menu (11-25, the user: 「우측 상단 전체화면 아이콘을 클릭하면 이렇게 되어버려」)
+  if(msg==WM_SYSCOMMAND&&(wp&0xFFF0)==SC_MAXIMIZE){Mode(1);return 1;}
   if(msg==WM_SYSKEYDOWN&&wp==VK_RETURN){if(!(lp&(1L<<30)))Mode(0);return 1;}
  }
  return oldLayout(h,msg,wp,lp);
@@ -682,17 +654,13 @@ static void ProbeConfig(){
 static BOOL WINAPI WindowShow(HWND h,int cmd){if(probe&&h==Game())cmd=SW_HIDE;return ShowWindow(h,cmd);}
 #include "scaled_present.inc"
 #include "defer.inc"
-#include "overview.inc"
 static int WINAPI Present(HDC dc,int dx,int dy,int dw,int dh,int sx,int sy,int sw,int sh,const void* bits,const BITMAPINFO* info,UINT usage,DWORD rop){Init();Bitmap* b=*(Bitmap**)0x56a6a8;HWND hwnd=WindowFromDC(dc);if(probe&&logFile){fprintf(logFile,"present attempt hwnd=%p game=%p bits=%p main=%p valid=%d\n",hwnd,Game(),bits,b?b->pixels:nullptr,Valid(b));fflush(logFile);}if(!Valid(b)||bits!=b->pixels||hwnd!=Game())return StretchDIBits(dc,dx,dy,dw,dh,sx,sy,sw,sh,bits,info,usage,rop);
  HitchFrame();FinishFrame();if(cproto::Covered()){frames++;return dh;}   // the new 연표 is over it: nothing of it shows
  LARGE_INTEGER t0,t1;QueryPerformanceCounter(&t0);nesting++;Shadow*s=nullptr;try{s=Get(b,{0,0,b->w,b->h},true);}catch(const std::bad_alloc&){}nesting--;auto tget=Now();auto v=Viewport(hwnd);RECT cr{};GetClientRect(hwnd,&cr);HBRUSH black=(HBRUSH)GetStockObject(BLACK_BRUSH);RECT bars[4]={{0,0,v.x,cr.bottom},{v.x+v.w,0,cr.right,cr.bottom},{0,0,cr.right,v.y},{0,v.y+v.h,cr.right,cr.bottom}};for(auto& r:bars)if(r.right>r.left&&r.bottom>r.top)FillRect(dc,&r,black);
  SetStretchBltMode(dc,HALFTONE);SetBrushOrgEx(dc,0,0,nullptr);int result;
  // Source/crop coordinates and screen shake stay in logical units until this boundary.
  int x=v.x+MulDiv(dx,v.w,800),y=v.y+MulDiv(dy,v.h,600),w=MulDiv(dw,v.w,800),h=MulDiv(dh,v.h,600);
- if(s&&ovCapturing){OverviewStep(s);result=OverviewHold(dc,x,y,w,h,usage);}   // the 연표 is being walked for the whole-table view
- else if(OriginalShown()&&!sx&&!sy&&sw==b->w&&sh==b->h&&rop==SRCCOPY&&OriginalPresent(dc,x,y,w,h,b,usage,&result)){}   // 연표 원래 화면
- else if(s&&ScaledPresent(dc,x,y,w,h,sx,sy,sw,sh,s,usage,rop,&result)){}else if(s)result=StretchDIBits(dc,x,y,w,h,sx*4,sy*4,sw*4,sh*4,s->pixels.data(),&s->info,usage,rop);else result=StretchDIBits(dc,x,y,w,h,sx,sy,sw,sh,bits,info,usage,rop);
- OriginalLabel(dc,v);
+ if(s&&ScaledPresent(dc,x,y,w,h,sx,sy,sw,sh,s,usage,rop,&result)){}else if(s)result=StretchDIBits(dc,x,y,w,h,sx*4,sy*4,sw*4,sh*4,s->pixels.data(),&s->info,usage,rop);else result=StretchDIBits(dc,x,y,w,h,sx,sy,sw,sh,bits,info,usage,rop);
  QueryPerformanceCounter(&t1);if(hitch)hGdiMs+=1000.0*(t1.QuadPart-tget)/freq.QuadPart;if(perf&&logFile){fprintf(logFile,"perf_present seq=%u total_ms=%.3f sync_ms=%.3f gdi_ms=%.3f nearest_ms=%.3f decode_ms=%.3f compose_ms=%.3f assets=%llu blits=%llu\n",++pPresent,1000.0*(t1.QuadPart-t0.QuadPart)/freq.QuadPart,1000.0*(tget-t0.QuadPart)/freq.QuadPart,1000.0*(t1.QuadPart-tget)/freq.QuadPart,pNearest,pDecode,pCompose,loads,blits);
    {double by[5]{};int n[5]{};const char*kinds="CSAMT";for(auto&e:blitStats){int k=int(strchr(kinds,e.kind)-kinds);by[k]+=e.ms;n[k]++;}std::sort(blitStats.begin(),blitStats.end(),[](const BlitStat&p,const BlitStat&q){return p.ms>q.ms;});
     fprintf(logFile,"perf_blits C=%d/%.2f S=%d/%.2f A=%d/%.2f M=%d/%.2f T=%d/%.2f top=",n[0],by[0],n[1],by[1],n[2],by[2],n[3],by[3],n[4],by[4]);for(size_t i=0;i<blitStats.size()&&i<6;i++)fprintf(logFile,"%c:%dx%d:%.2f ",blitStats[i].kind,blitStats[i].w,blitStats[i].h,blitStats[i].ms);fprintf(logFile,"\n");blitStats.clear();}
@@ -700,7 +668,7 @@ static int WINAPI Present(HDC dc,int dx,int dy,int dw,int dh,int sx,int sy,int s
  // LRU eviction is only between operations; live local Shadow pointers are never evicted.
  while(used>768ull*1024*1024&&shadows.size()>1){auto victim=shadows.end();for(auto it=shadows.begin();it!=shadows.end();++it)if(it->first!=b&&it->second->alternate.empty()&&!it->second->job&&(victim==shadows.end()||it->second->age<victim->second->age))victim=it;if(victim==shadows.end())break;ForgetShadow(victim->first);}return result;}
 static void DumpProbe(Bitmap*b){if(perf)return;if(GetEnvironmentVariableW(L"RECON_FLOW_PROBE",nullptr,0)&&(flowMark.value<=0||probeShots>=1||GetTickCount64()-flowArriveTick<2500))return;if(!probe||(loads==0&&!GetEnvironmentVariableW(L"RECON_FLOW_PROBE",nullptr,0))||probeShots>=12||GetTickCount64()-probeTime<2000)return;probeTime=GetTickCount64();SettleAll();auto s=Get(b,{0,0,b->w,b->h},true);if(!s)return;wchar_t dir[MAX_PATH],path[MAX_PATH];swprintf_s(dir,L"%s\\qa",root);CreateDirectoryW(dir,nullptr);swprintf_s(path,L"%s\\probe-%02u.bmp",dir,probeShots++);FILE*f=nullptr;if(_wfopen_s(&f,path,L"wb")||!f)return;BITMAPFILEHEADER head{};head.bfType=0x4d42;head.bfOffBits=sizeof(head)+sizeof(BITMAPINFOHEADER);head.bfSize=head.bfOffBits+DWORD(s->pixels.size());fwrite(&head,sizeof(head),1,f);fwrite(&s->info.bmiHeader,sizeof(BITMAPINFOHEADER),1,f);fwrite(s->pixels.data(),1,s->pixels.size(),f);fclose(f);if(logFile){fprintf(logFile,"probe shot=%u assets=%llu blits=%llu memory=%llu\n",probeShots,loads,blits,used);fflush(logFile);}}
-using RenderFn=void(__cdecl*)();static RenderFn oldRender;static void __cdecl Render(){ApplyCG();oldRender();SyncReviewButton();SyncQualityButton();SyncStoryMapButton();if(probe){Bitmap*b=*(Bitmap**)0x56a6a8;if(Valid(b)){nesting++;try{DumpProbe(b);}catch(const std::bad_alloc&){}nesting--;}}}
+using RenderFn=void(__cdecl*)();static RenderFn oldRender;static void __cdecl Render(){ApplyCG();oldRender();SyncReviewButton();SyncQualityButton();SyncConfigButtons();if(probe){Bitmap*b=*(Bitmap**)0x56a6a8;if(Valid(b)){nesting++;try{DumpProbe(b);}catch(const std::bad_alloc&){}nesting--;}}}
 static void ProbeCoordinates(){ int failures=0;for(int x=0;x<800;x++){POINT p{x,200};ToScreen(Game(),&p);ToClient(Game(),&p);if(p.x!=x||p.y!=200)failures++;}for(int y=0;y<600;y++){POINT p{200,y};ToScreen(Game(),&p);ToClient(Game(),&p);if(p.x!=200||p.y!=y)failures++;}if(logFile){auto v=Viewport(Game());fprintf(logFile,"probe coordinates samples=1400 failures=%d viewport=%d,%d,%d,%d\n",failures,v.x,v.y,v.w,v.h);fflush(logFile);}
  // the chronicle's drag box exactly as the engine builds it (0x42ccca): ClientToScreen(0,0) + (800-1, 600-1)
  {POINT o{0,0};ToScreen(Game(),&o);RECT e{o.x,o.y,o.x+799,o.y+599};ClipToGame(&e);auto v=Viewport(Game());POINT s{v.x,v.y};ClientToScreen(Game(),&s);if(logFile){fprintf(logFile,"probe clip expected=%ld,%ld,%ld,%ld\n",s.x,s.y,s.x+v.w,s.y+v.h);fflush(logFile);}}
@@ -752,7 +720,6 @@ static void DumpElem(uint32_t h,int r,int c){if(!logFile||!oldVarHash)return;Var
 static void PerfCommand(HWND hwnd,WPARAM op){
  if(op==7){ShadowLineAudit();return;}
  if(op==6){ProbeVariantMask();return;}
- if(op==8){ZoomButtonClick();return;}if(op==9){OverviewDump();return;}   // the 연표 zoom button; the whole-table picture as BMP
  if(op==5||op==4){dumpLayers=true;dumpLayers4k=op==4;return;}   // defer.inc: the next frame's sources at 1x (4: and their 4x)
  if(op>=100&&op<200){if(logFile){fprintf(logFile,"hitch_mark %d frame=%u\n",int(op)-100,hFrames);fflush(logFile);}return;}   // tests: phase marks for hitch.inc
  if(op>=10&&op<100){CaptureQuality(unsigned(op)-10);return;}
@@ -763,6 +730,7 @@ static void PerfCommand(HWND hwnd,WPARAM op){
 }
 #include "text4k.inc"
 #include "chronicle_proto.inc"
+#include "backlog.inc"
 struct Hook {uintptr_t addr;unsigned len;const unsigned char* expected;void* replacement;void** original;};
 #include "hooks.inc"
 static bool Install(){
@@ -770,9 +738,10 @@ static bool Install(){
  void* allocated[64]{};unsigned count=0;uintptr_t pages[64]{};DWORD protections[64]{};unsigned pageCount=0;
  for(auto& h:hooks){if(h.original){auto t=(unsigned char*)VirtualAlloc(nullptr,h.len+5,MEM_COMMIT|MEM_RESERVE,PAGE_EXECUTE_READWRITE);if(!t){for(unsigned i=0;i<count;i++)VirtualFree(allocated[i],0,MEM_RELEASE);return false;}allocated[count++]=t;memcpy(t,(void*)h.addr,h.len);if(h.addr==0x437ad0)*(int32_t*)(t+3)=int32_t(0x43b400-uintptr_t(t+7));t[h.len]=0xe9;*(int32_t*)(t+h.len+1)=int32_t(h.addr+h.len-uintptr_t(t+h.len+5));*h.original=t;}}
  auto protect=[&](uintptr_t addr){uintptr_t p=addr&~uintptr_t(4095);for(unsigned i=0;i<pageCount;i++)if(pages[i]==p)return true;DWORD old;if(!VirtualProtect((void*)p,4096,PAGE_EXECUTE_READWRITE,&old))return false;pages[pageCount]=p;protections[pageCount++]=old;return true;};
- bool ok=true;for(auto& h:hooks){if(!protect(h.addr)||!protect(h.addr+h.len-1)){ok=false;break;}}if(ok)ok=protect(0x47406c);
+ bool ok=true;for(auto& h:hooks){if(!protect(h.addr)||!protect(h.addr+h.len-1)){ok=false;break;}}if(ok)ok=protect(0x47406c)&&protect(0x412015)&&protect(0x412019)&&*(unsigned char*)0x412015==0xe8&&*(int32_t*)0x412016==int32_t(0x415b70-0x41201a);
  if(!ok){for(unsigned i=0;i<pageCount;i++){DWORD ignored;VirtualProtect((void*)pages[i],4096,protections[i],&ignored);}for(unsigned i=0;i<count;i++)VirtualFree(allocated[i],0,MEM_RELEASE);return false;}
  for(auto& h:hooks){memset((void*)h.addr,0x90,h.len);*(unsigned char*)h.addr=0xe9;*(int32_t*)(h.addr+1)=int32_t(uintptr_t(h.replacement)-h.addr-5);FlushInstructionCache(GetCurrentProcess(),(void*)h.addr,h.len);}
+ *(int32_t*)0x412016=int32_t(uintptr_t(HistPos)-0x41201a);   // backlog.inc: $console_hist_pos's call in the syscall switch
  *(void**)0x474150=(void*)FCCreateFile;*(void**)0x474130=(void*)FCDeleteFile;*(void**)0x474134=(void*)FCCopyFile;*(void**)0x47419c=(void*)FCFindFirst;
  oldMciCreate=*(decltype(oldMciCreate)*)0x474214;*(void**)0x474214=(void*)MovieCreate;*(void**)0x474318=(void*)MovieMove;   // movie.inc: MCIWndCreateA·MoveWindow
  *(void**)0x47406c=(void*)Present;*(void**)0x474374=(void*)ToClient;*(void**)0x47425c=(void*)ToScreen;*(void**)0x474270=(void*)ClipToGame;*(void**)0x474260=(void*)Invalidate;*(void**)0x4742d0=(void*)WindowShow;
