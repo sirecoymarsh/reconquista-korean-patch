@@ -47,10 +47,12 @@ static const int SIGN_X=637,SIGN_Y=440,SIGN_W=106,SIGN_H=16;
 // their two summary lines), cancelfree (a decode cancelled after it finished is freed), plate4k (name plates get 4x art again),
 // recycleflush (H6: flush the queued GPU draws before a shadow's texture goes back to the pool), redrawlost (A2: repaint the
 // story map after its D2D target was lost), iconcolor (A4: view-switch icon back to purple over red).
+// Review fix (12-04 2nd): stage2ui (pictures really loaded during a jump's fast stage keep their 4x work for what they are drawn
+// into there, so the text box, its buttons and side panel composed then are not left 1x at arrival).
 enum {OFF_CRC=1,OFF_POOL=2,OFF_TRASH=4,OFF_BLANK=8,OFF_REUSE=16,OFF_PAR=32,OFF_ASYNC=64,OFF_DEFER=128,OFF_ALT=256,OFF_AHEAD=512,OFF_COVER=1024,OFF_SPARSE=2048,OFF_GPU=4096,
-      OFF_VIEWHOLD=1u<<13,OFF_LOSSFIX=1u<<14,OFF_CARDLINES=1u<<15,OFF_CANCELFREE=1u<<16,OFF_PLATE4K=1u<<17,OFF_RECYCLEFLUSH=1u<<18,OFF_REDRAWLOST=1u<<19,OFF_ICONCOLOR=1u<<20};
+      OFF_VIEWHOLD=1u<<13,OFF_LOSSFIX=1u<<14,OFF_CARDLINES=1u<<15,OFF_CANCELFREE=1u<<16,OFF_PLATE4K=1u<<17,OFF_RECYCLEFLUSH=1u<<18,OFF_REDRAWLOST=1u<<19,OFF_ICONCOLOR=1u<<20,OFF_STAGE2UI=1u<<21};
 static bool Off(unsigned f){static const unsigned mask=[]{wchar_t v[256]{};unsigned m=0;if(GetEnvironmentVariableW(L"RECON_OFF",v,256)){const wchar_t*names[]={L"crc",L"pool",L"trash",L"blank",L"reuse",L"par",L"async",L"defer",L"alt",L"ahead",L"cover",L"sparse",L"gpu",
-   L"viewhold",L"lossfix",L"cardlines",L"cancelfree",L"plate4k",L"recycleflush",L"redrawlost",L"iconcolor"};
+   L"viewhold",L"lossfix",L"cardlines",L"cancelfree",L"plate4k",L"recycleflush",L"redrawlost",L"iconcolor",L"stage2ui"};
   for(unsigned i=0;i<std::size(names);i++)if(wcsstr(v,names[i]))m|=1u<<i;}return m;}();return (mask&f)!=0;}
 static FILE* logFile=nullptr;static LARGE_INTEGER freq{};
 static bool perf=false,probe=false,hitch=false;
@@ -507,12 +509,22 @@ struct FastStubInfo {LoadFn fn;std::string name;};
 static std::unordered_set<Bitmap*> fastStubs;
 static std::unordered_map<Bitmap*,FastStubInfo> fastStubMeta;
 static std::vector<Bitmap*> fastStubPool;
+// Review fix (stage2ui): UI pictures (text box parts, buttons, panels: the names FastStubAllowed never stubs) the engine really
+// loaded in stage 2, and the bitmaps drawn from them there (the text box is built part -> layer -> layer). Blits from these keep
+// their 4x work in stage 2 (Pair); sprites and backgrounds do not (decoding them made jumps many times slower). Cleared when stage 2 ends.
+static std::unordered_set<Bitmap*> stage2Real,stage2Lifted;static unsigned stage2LiftBlits=0;
+static const char* const uiArtWords[]={"console","sys","msg","cur","font","title","menu","save","load","cfg","conf","hist","chro","auto","btn","win","bar","plate","icon","name","waku","log","select","choice"};
+static bool UiArtName(const char*n){if(!n||!*n)return false;const char*base=n;for(const char*p=n;*p;p++)if(*p=='\\'||*p=='/')base=p+1;
+ std::string lo;for(const char*p=base;*p&&lo.size()<96;p++)lo.push_back(char((*p>='A'&&*p<='Z')?(*p-'A'+'a'):*p));
+ for(const char*d:uiArtWords)if(lo.find(d)!=std::string::npos)return true;return false;}
 static std::unordered_map<uint32_t,uint32_t> fastDims;
 static void FastStubPoolRemove(Bitmap*b){
  for(size_t i=fastStubPool.size();i-->0;)if(fastStubPool[i]==b){fastStubPool.erase(fastStubPool.begin()+i);break;}
 }
 // Free unused pooled stubs AND hydrate any stub still held live by Majiro (bg/sprites/solid) with real 1x pixels+mask+assets!
 static void FastStubFinish(){
+ if((stage2LiftBlits||!stage2Lifted.empty())&&logFile){fprintf(logFile,"stage2_ui blits=%u layers=%u loads=%u\n",stage2LiftBlits,unsigned(stage2Lifted.size()),unsigned(stage2Real.size()));LogFlush();}
+ stage2Real.clear();stage2Lifted.clear();stage2LiftBlits=0;
  for(Bitmap*b:fastStubPool)if(b&&oldFree)oldFree(b,1);
  fastStubPool.clear();
  auto live=std::move(fastStubMeta);
@@ -557,8 +569,7 @@ static bool FastStubAllowed(const char*n,uint32_t key,int&outFmt,bool&isSolid){
  else if(lo.find('.')==std::string::npos)outFmt=0;
  else return false;
  // Never stub persistent UI/console/system bitmaps
- static const char* deny[]={"console","sys","msg","cur","font","title","menu","save","load","cfg","conf","hist","chro","auto","btn","win","bar","plate","icon","name","waku","log","select","choice"};
- for(const char*d:deny)if(lo.find(d)!=std::string::npos)return false;
+ for(const char*d:uiArtWords)if(lo.find(d)!=std::string::npos)return false;
  if(lo=="black.rct"||lo=="white.rct"||lo=="red.rct"||lo=="black"||lo=="white"||lo=="red"){isSolid=true;return true;}
  if(lo.compare(0,3,"bg_")==0||lo.compare(0,2,"ev")==0||lo.compare(0,4,"netu")==0||lo.compare(0,5,"catch")==0)return true;
  if(outFmt==0&&spritePatches.count(key))return true;
@@ -594,7 +605,7 @@ static Bitmap* LoadCommon(LoadFn fn,const char* n){if(nesting)return fn(n);nesti
   }
   LONGLONG engineLoad=hitch?Now():0;Bitmap*b=fn(n);lastLoadTick=GetTickCount64();if(hitch)hEngLoadMs+=Ms(engineLoad);
   if(Valid(b)){
-   fastStubs.erase(b);fastStubMeta.erase(b);
+   fastStubs.erase(b);fastStubMeta.erase(b);if(UiArtName(n))stage2Real.insert(b);
    if(allowed&&canon)fastDims[canon]=(uint32_t(b->w)<<16)|uint32_t(b->h);
    uint64_t fp=Fingerprint(b);
    auto tag=assets.find(b);bool same=tag!=assets.end()&&Key(tag->second.name.c_str())==Key(n)&&tag->second.hash==fp;
@@ -616,7 +627,7 @@ static int __cdecl Free(Bitmap* b,int force){
   if(!b->keep&&!b->mask&&fastStubPool.size()<32){b->keep=1;fastStubPool.push_back(b);return 0;}
  }
  if(b && !force && b->keep)return oldFree(b,force);
- if(b){fastStubs.erase(b);fastStubMeta.erase(b);FastStubPoolRemove(b);}
+ if(b){fastStubs.erase(b);fastStubMeta.erase(b);FastStubPoolRemove(b);stage2Real.erase(b);stage2Lifted.erase(b);}
  HitchTime ht(hFreeMs);assets.erase(b);ForgetShadow(b);return oldFree(b,force);}
 using CopyFn=void(__cdecl*)(Bitmap*,Box*,Bitmap*,Box*);using AlphaFn=void(__cdecl*)(Bitmap*,Box*,Bitmap*,Box*,int);using TransformFn=void(__cdecl*)(Bitmap*,Box*,Bitmap*,Box*,double,double,double);
 static CopyFn oldCopy,oldSwap;static AlphaFn oldAlpha,oldMask;static TransformFn oldTransform;
@@ -657,12 +668,15 @@ namespace cproto{void Tick();void Frame();bool Shown();bool Covered();bool MapUp
 static Box Scale(Box r){return {r.x*4,r.y*4,r.w*4,r.h*4};}
 // cover: the blit is a Copy over all of b, so a new shadow for b is taken blank (no upscale it would overwrite at once).
 static bool Pair(Bitmap* a,Box* ar,Bitmap* b,Box* br,Shadow*& sa,Shadow*& sb,bool swap=false,bool useMask=false,bool cover=false,bool transform=false){
- if(flowWarmStage==2)return false;
+ // Review fix (stage2ui): in stage 2 only blits from UI pictures really loaded there, or from bitmaps drawn from them, pair; Get/LoadHD
+ // see stage 1 meanwhile, so the source gets its 4x art and the target (the text box layers) a shadow that keeps it after arrival.
+ struct StageLift{int keep=-1;~StageLift(){if(keep>=0)flowWarmStage=keep;}} lift;
+ if(flowWarmStage==2){if(Off(OFF_STAGE2UI)||(!stage2Real.count(a)&&!stage2Lifted.count(a)))return false;lift.keep=2;flowWarmStage=1;}
  if(!Valid(a)||!Valid(b)||ar->x<0||ar->y<0||ar->w<0||ar->h<0||ar->x+ar->w>a->w||ar->y+ar->h>a->h)return false;
  if(!transform&&(br->x<0||br->y<0||br->x+br->w>b->w||br->y+br->h>b->h))return false;
  if(transform){Box visible=Clip(b,*br);if(visible.w<=0||visible.h<=0)return false;}
- if(!shadows.count(a)&&!shadows.count(b))return false;bool fresh=cover&&!shadows.count(b);sa=Get(a,*ar,true,useMask);sb=Get(b,*br,true,useMask,fresh&&sa!=nullptr);
- if(sa&&sb){try{if(HasAlt(sa)||HasAlt(sb)){EnsureAlternate(sb);if(swap||HasAlt(sa))EnsureAlternate(sa);}}catch(...){Unblank(sb,b);throw;}return true;}cgApplyFailed=true;return false;}
+ if(!shadows.count(a)&&!shadows.count(b)&&lift.keep<0)return false;bool fresh=cover&&!shadows.count(b);sa=Get(a,*ar,true,useMask);sb=Get(b,*br,true,useMask,fresh&&sa!=nullptr);
+ if(sa&&sb){try{if(HasAlt(sa)||HasAlt(sb)){EnsureAlternate(sb);if(swap||HasAlt(sa))EnsureAlternate(sa);}}catch(...){Unblank(sb,b);throw;}if(lift.keep>=0){stage2Lifted.insert(b);stage2LiftBlits++;}return true;}cgApplyFailed=true;return false;}
 static void TraceBlit(char kind,Bitmap*a,const Box&ar,Bitmap*b,const Box&br,int t){if(!perf||!logFile||(pPresent!=150&&!traceFrames&&!traceRecord))return;Bitmap*screen=*(Bitmap**)0x56a6a8;auto named=assets.find(a);auto sa=shadows.find(a),sb=shadows.find(b);bool altA=sa!=shadows.end()&&HasAlt(sa->second.get()),altB=sb!=shadows.end()&&HasAlt(sb->second.get());
  char note[512];sprintf_s(note,"trace %c src=%p %dx%d box=%d,%d,%d,%d dst=%s%p %dx%d at=%d,%d t=%d shadows=%d%d alt=%d%d mask=%d name=%.200s\n",kind,(void*)a,a->w,a->h,ar.x,ar.y,ar.w,ar.h,b==screen?"SCREEN ":"",(void*)b,b->w,b->h,br.x,br.y,t,sa!=shadows.end(),sb!=shadows.end(),altA,altB,a->mask!=nullptr,named!=assets.end()?named->second.name.c_str():"");TraceNote(note);}
 static void __cdecl Copy(Bitmap* a,Box* ar,Bitmap* b,Box* br){Box target{br->x,br->y,ar->w,ar->h};br=&target;if(nesting){oldCopy(a,ar,b,br);return;}
