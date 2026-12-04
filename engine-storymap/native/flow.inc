@@ -445,6 +445,10 @@ static void D2DWrap(const std::wstring&t,float x,float y,float w,float px,COLORR
  if(!fcRT||t.empty())return;
  IDWriteTextFormat*f=FCFmt(false,px,0,true,maxLines>0);
  float h=maxLines>0?(px*1.32f*float(maxLines)):10000.f;
+ // Review fix (A6): px*1.32 per line is shorter than the font's own line (about 1.45 em for the game font), so DirectWrite
+ // trimmed a two-line scene summary to one line with an ellipsis. Size the box from one real line, as the GDI version
+ // did with tmHeight. RECON_OFF=cardlines keeps the 1.32 box.
+ if(maxLines>0&&!Off(OFF_CARDLINES)){auto*one=FCLayoutText(L"\xAC00",f,4000.f,200.f);if(one&&one->h>0)h=one->h*float(maxLines)+0.5f;}
  auto*e=FCLayoutText(t,f,std::max(8.f,w),h);if(!e)return;
  D2D1_DRAW_TEXT_OPTIONS opt=maxLines>0?D2D1_DRAW_TEXT_OPTIONS_CLIP:D2D1_DRAW_TEXT_OPTIONS_NONE;
  fcBrush->SetColor(D2D1::ColorF(0,0,0,1));fcRT->DrawTextLayout(D2D1::Point2F(x+0.9f,y+0.9f),e->lay.Get(),fcBrush.Get(),opt);
