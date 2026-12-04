@@ -308,6 +308,7 @@ struct DecodeJob {Shadow*s=nullptr;Bitmap*b=nullptr;uint32_t key=0;int w=0,h=0,f
  std::atomic<bool> cancelled{false};};
 static SRWLOCK decodeLock=SRWLOCK_INIT;static CONDITION_VARIABLE decodeWake=CONDITION_VARIABLE_INIT;static std::vector<DecodeJob*> decodeQueue;static int decodeWorkers=0;
 
+static uint64_t hCancelFreed=0,hCancelFreedLogged=0;
 static void CancelDecode(DecodeJob*j){
  if(!j)return;
  AcquireSRWLockExclusive(&decodeLock);
@@ -320,6 +321,10 @@ static void CancelDecode(DecodeJob*j){
   delete j;
   return;
  }
+ // Review fix (B4): a worker that already finished set the event under this lock and never looks at the job again, so marking
+ // it cancelled left the job, its event and its 4x texture (up to ~30 MB of VRAM) with no owner. Free it here instead.
+ // RECON_OFF=cancelfree keeps the old leak.
+ if(!Off(OFF_CANCELFREE)&&j->done&&WaitForSingleObject(j->done,0)==WAIT_OBJECT_0){ReleaseSRWLockExclusive(&decodeLock);hCancelFreed++;CloseHandle(j->done);delete j;return;}
  j->s=nullptr;j->b=nullptr;j->cancelled.store(true,std::memory_order_release);
  ReleaseSRWLockExclusive(&decodeLock);
 }
@@ -1008,7 +1013,7 @@ static void HandleGpuLoss(HWND hwnd){
    {double by[5]{};int n[5]{};const char*kinds="CSAMT";for(auto&e:blitStats){int k=int(strchr(kinds,e.kind)-kinds);by[k]+=e.ms;n[k]++;}std::sort(blitStats.begin(),blitStats.end(),[](const BlitStat&p,const BlitStat&q){return p.ms>q.ms;});
   if(gpuLostPending){bool fix=!Off(OFF_LOSSFIX);HandleGpuLoss(hwnd);if(fix){nesting++;s=nullptr;try{s=Get(b,{0,0,b->w,b->h},true);}catch(const std::bad_alloc&){}nesting--;}}
     fprintf(logFile,"perf_blits C=%d/%.2f S=%d/%.2f A=%d/%.2f M=%d/%.2f T=%d/%.2f top=",n[0],by[0],n[1],by[1],n[2],by[2],n[3],by[3],n[4],by[4]);for(size_t i=0;i<blitStats.size()&&i<6;i++)fprintf(logFile,"%c:%dx%d:%.2f ",blitStats[i].kind,blitStats[i].w,blitStats[i].h,blitStats[i].ms);fprintf(logFile,"\n");blitStats.clear();}
-   fflush(logFile);hDecodeDone+=pDecode;hNearestDone+=pNearest;hComposeDone+=pCompose;pNearest=pDecode=pCompose=0;}if(frames==1||frames%600==0)CrashlogInstall();frames++;if(logFile&&(frames==1||frames%300==0)){fprintf(logFile,"frame=%llu assets=%llu blits=%llu memory=%llu fallback_pixels=%llu present_ms=%.2f physical=%dx%d gpu=%d\n",frames,loads,blits,used,fallbackPixels,1000.0*(t1.QuadPart-t0.QuadPart)/freq.QuadPart,cr.right,cr.bottom,int(gpuOn));fflush(logFile);}
+   fflush(logFile);hDecodeDone+=pDecode;hNearestDone+=pNearest;hComposeDone+=pCompose;pNearest=pDecode=pCompose=0;}if(frames==1||frames%600==0)CrashlogInstall();frames++;if(logFile&&(frames==1||frames%300==0)){fprintf(logFile,"frame=%llu assets=%llu blits=%llu memory=%llu fallback_pixels=%llu present_ms=%.2f physical=%dx%d gpu=%d\n",frames,loads,blits,used,fallbackPixels,1000.0*(t1.QuadPart-t0.QuadPart)/freq.QuadPart,cr.right,cr.bottom,int(gpuOn));if(hCancelFreed!=hCancelFreedLogged){hCancelFreedLogged=hCancelFreed;fprintf(logFile,"decode_cancel_freed total=%llu\n",hCancelFreed);}fflush(logFile);}
  // LRU eviction is only between operations; live local Shadow pointers are never evicted.
  while(!gpuOn&&used>768ull*1024*1024&&shadows.size()>1){auto victim=shadows.end();for(auto it=shadows.begin();it!=shadows.end();++it)if(it->first!=b&&!HasAlt(it->second.get())&&!it->second->job&&(victim==shadows.end()||it->second->age<victim->second->age))victim=it;if(victim==shadows.end())break;ForgetShadow(victim->first);}return result;}
 static void DumpProbe(Bitmap*b){if(perf)return;if(GetEnvironmentVariableW(L"RECON_FLOW_PROBE",nullptr,0)&&(flowMark.value<=0||probeShots>=1||GetTickCount64()-flowArriveTick<2500))return;if(!probe||(loads==0&&!GetEnvironmentVariableW(L"RECON_FLOW_PROBE",nullptr,0))||probeShots>=12||GetTickCount64()-probeTime<2000)return;probeTime=GetTickCount64();SettleAll();auto s=Get(b,{0,0,b->w,b->h},true);if(!s)return;
