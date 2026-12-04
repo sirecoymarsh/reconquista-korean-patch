@@ -348,18 +348,20 @@ static void Warm(){double w0=Now2();float s0=sx,t0=sy;size_t n=0;for(float y=0;t
  sx=s0;sy=t0;drawMs.clear();buildMs.clear();gapMs.clear();lastFrame=0;if(logFile){fprintf(logFile,"chron_proto warm frames=%zu cells=%zu ms=%.1f\n",n,lay,Now2()-w0);fflush(logFile);}}
 static bool AnyVisibleFresh(){if(!tbl.ok)return false;int r0=VisibleRow0(),c0=std::max(0,int(sx/COL)),c1=std::min(11,int((sx+BW)/COL));
  for(int r=r0;r<tbl.rows&&CellY(r)<BY+BH;r++)for(int c=c0;c<=c1;c++)if(tbl.At(r,c).fresh)return true;return false;}
-static void Interactive(HWND gw){bool vis=false;double last=Now2(),shownAt=0,frameMs=1000.0/60;size_t moving=0,movingMissed=0,slept=0;View at{};bool warmed=false;
+static void Interactive(HWND gw){bool vis=false,toastDrawn=false;double last=Now2(),shownAt=0,frameMs=1000.0/60;size_t moving=0,movingMissed=0,slept=0;View at{};bool warmed=false;
  while(running){MSG msg;while(PeekMessageW(&msg,nullptr,0,0,PM_REMOVE)){if(msg.message==WM_QUIT)running=false;TranslateMessage(&msg);DispatchMessageW(&msg);}if(!running)break;
   if(TakeTable()&&!warmed&&!vis){Warm();warmed=true;}
   if(shown!=vis){vis=shown;
-   if(vis){TakeTable();shownAt=Now2();int hz=Refresh();frameMs=1000.0/(hz>0?hz:60);drawMs.clear();buildMs.clear();gapMs.clear();lastFrame=0;moving=movingMissed=slept=0;at=View{};needDraw=true;}
-   else{if(GetFocus()==wnd)SetFocus(gw);ShowWindow(wnd,SW_HIDE);Session(frameMs,moving,movingMissed,slept,Now2()-shownAt);dragging=thumbDrag=false;closing=0;}}
+   if(vis){TakeTable();shownAt=Now2();int hz=Refresh();frameMs=1000.0/(hz>0?hz:60);drawMs.clear();buildMs.clear();gapMs.clear();lastFrame=0;moving=movingMissed=slept=0;at=View{};toastDrawn=false;needDraw=true;}
+   else{if(GetFocus()==wnd)SetFocus(gw);ShowWindow(wnd,SW_HIDE);Session(frameMs,moving,movingMissed,slept,Now2()-shownAt);dragging=thumbDrag=false;closing=0;toastDrawn=false;}}
   if(!vis||IsIconic(gw)){MsgWaitForMultipleObjects(0,nullptr,FALSE,50,QS_ALLINPUT);last=Now2();continue;}
   auto v=Viewport(gw);if(v.x!=at.x||v.y!=at.y||v.w!=at.w||v.h!=at.h){bool first=at.w==0;at=v;if(hrt)hrt->Resize(D2D1::SizeU(UINT32(v.w),UINT32(v.h)));
    SetWindowPos(wnd,HWND_TOP,v.x,v.y,v.w,v.h,SWP_SHOWWINDOW|SWP_NOACTIVATE);if(first)SetFocus(wnd);needDraw=true;}
   double now=Now2(),dt=std::min((now-last)/1000.0,0.05);last=now;
   bool mv=fabsf(tx-sx)+fabsf(ty-sy)>0.5f;
-  bool anim=mv||now<toastUntil||AnyVisibleFresh();
+  bool toastActive=now<toastUntil;
+  if(toastActive!=toastDrawn){needDraw=true;toastDrawn=toastActive;}
+  bool anim=mv||AnyVisibleFresh();
   if(!needDraw&&!anim){MsgWaitForMultipleObjects(0,nullptr,FALSE,50,QS_ALLINPUT);last=Now2();continue;}
   needDraw=false;
   if(mv){float k=float(1-std::exp(-dt/0.045));sx+=(tx-sx)*k;sy+=(ty-sy)*k;}else{sx=tx;sy=ty;}

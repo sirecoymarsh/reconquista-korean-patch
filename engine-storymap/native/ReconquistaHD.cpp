@@ -445,7 +445,7 @@ static bool IsChronicleLegacyArt(const char*name){
      // it 4x art. RECON_OFF=plate4k skips it again.
      || (Off(OFF_PLATE4K)&&strstr(name,"\x96\xbc\x91\x4f\x83\x76\x83\x8c\x81\x5b\x83\x67\x5f")!=nullptr)  // 名前プレート_*
      || strstr(name,"\x96\xda\x89\x42\x82\xb5")!=nullptr                      // 目隠し
-     || strstr(name,"\x89\x45\x8f\xe3\x81\xa3\x83\x5f\x81\x5b\x83\x4e")!=nullptr;     // 右上▲ダーク
+     || strstr(name,"\x89\x45\x8f\xe3\x81\xa3\x5f\x83\x5f\x81\x5b\x83\x4e")!=nullptr;     // 右上▲_ダーク
 }
 static ULONGLONG titleShownTick=0;
 static bool LoadHD(Bitmap* b,const char* name,uint64_t fp){if(flowWarmStage==2||IsChronicleLegacyArt(name))return false;if(!Valid(b))return false;Init();SpriteIndex();uint32_t key=Key(name);
@@ -502,12 +502,51 @@ using LoadFn=Bitmap*(__cdecl*)(const char*);static LoadFn oldLoad,oldLoadDirect;
 using FreeFn=int(__cdecl*)(Bitmap*,int);static FreeFn oldFree;
 static ULONGLONG lastLoadTick=0;
 static bool fcStoryEntered=false;
+static int fcStartStage=2;
+struct FastStubInfo {LoadFn fn;std::string name;};
 static std::unordered_set<Bitmap*> fastStubs;
+static std::unordered_map<Bitmap*,FastStubInfo> fastStubMeta;
 static std::vector<Bitmap*> fastStubPool;
 static std::unordered_map<uint32_t,uint32_t> fastDims;
-static void FastStubFlush(){
+static void FastStubPoolRemove(Bitmap*b){
+ for(size_t i=fastStubPool.size();i-->0;)if(fastStubPool[i]==b){fastStubPool.erase(fastStubPool.begin()+i);break;}
+}
+// Free unused pooled stubs AND hydrate any stub still held live by Majiro (bg/sprites/solid) with real 1x pixels+mask+assets!
+static void FastStubFinish(){
  for(Bitmap*b:fastStubPool)if(b&&oldFree)oldFree(b,1);
- fastStubPool.clear();fastStubs.clear();
+ fastStubPool.clear();
+ auto live=std::move(fastStubMeta);
+ fastStubMeta.clear();
+ fastStubs.clear();
+ unsigned hydrated=0;
+ for(auto& kv:live){
+  Bitmap*stub=kv.first;const auto&info=kv.second;
+  if(!Valid(stub)||!info.fn||info.name.empty())continue;
+  nesting++;Bitmap*real=info.fn(info.name.c_str());nesting--;
+  if(!Valid(real)){if(real&&oldFree)oldFree(real,1);continue;}
+  if(real==stub){
+   uint64_t fp=Fingerprint(stub);assets[stub]={info.name,fp,false};
+   if(shadows.count(stub))ForgetShadow(stub);
+   hydrated++;continue;
+  }
+  if(real->w==stub->w&&real->h==stub->h&&real->format==stub->format){
+   int row=std::min(stub->pitch,real->pitch);
+   for(int y=0;y<stub->h;y++)memcpy(stub->pixels+size_t(y)*stub->pitch,real->pixels+size_t(y)*real->pitch,size_t(row));
+   if(stub->format&&stub->palette&&real->palette)memcpy(stub->palette,real->palette,256*sizeof(RGBQUAD));
+   if(Valid(real->mask)){
+    if(!Valid(stub->mask))stub->mask=((Bitmap*(__cdecl*)(int,int,int))0x43b340)(real->mask->w,real->mask->h,0);
+    if(Valid(stub->mask)&&stub->mask->w==real->mask->w&&stub->mask->h==real->mask->h){
+     int mrow=std::min(stub->mask->pitch,real->mask->pitch);
+     for(int y=0;y<stub->mask->h;y++)memcpy(stub->mask->pixels+size_t(y)*stub->mask->pitch,real->mask->pixels+size_t(y)*real->mask->pitch,size_t(mrow));
+    }
+   }
+   uint64_t fp=Fingerprint(stub);assets[stub]={info.name,fp,false};
+   if(shadows.count(stub))ForgetShadow(stub);
+   hydrated++;
+  }
+  if(oldFree)oldFree(real,1);
+ }
+ if(hydrated&&logFile){fprintf(logFile,"fast_stub_hydrate count=%u\n",hydrated);LogFlush();}
 }
 static bool FastStubAllowed(const char*n,uint32_t key,int&outFmt,bool&isSolid){
  isSolid=false;if(!n||!*n)return false;
@@ -544,26 +583,41 @@ static Bitmap* LoadCommon(LoadFn fn,const char* n){if(nesting)return fn(n);nesti
      Bitmap* stub=nullptr;
      for(size_t i=fastStubPool.size();i-->0;){Bitmap*cand=fastStubPool[i];if(cand->w==sw&&cand->h==sh&&cand->format==fmt){stub=cand;fastStubPool.erase(fastStubPool.begin()+i);break;}}
      if(!stub)stub=fmt?((Bitmap*(__cdecl*)(int,int,int))0x43b340)(sw,sh,0):((Bitmap*(__cdecl*)(int,int,int))0x43b320)(sw,sh,0);
-     if(stub){stub->keep=0;stub->mask=nullptr;fastStubs.insert(stub);lastLoadTick=GetTickCount64();nesting--;return stub;}
+     if(stub){
+      stub->keep=0;stub->mask=nullptr;
+      if(stub->pixels&&stub->pitch>0&&stub->h>0)memset(stub->pixels,0,size_t(stub->pitch)*stub->h);
+      fastStubs.insert(stub);fastStubMeta[stub]={fn,n?n:""};
+      lastLoadTick=GetTickCount64();nesting--;return stub;
+     }
     }
    }
   }
   LONGLONG engineLoad=hitch?Now():0;Bitmap*b=fn(n);lastLoadTick=GetTickCount64();if(hitch)hEngLoadMs+=Ms(engineLoad);
-  if(Valid(b)){fastStubs.erase(b);if(allowed&&canon){fastDims[canon]=(uint32_t(b->w)<<16)|uint32_t(b->h);fastStubs.insert(b);}if(shadows.count(b))ForgetShadow(b);}
+  if(Valid(b)){
+   fastStubs.erase(b);fastStubMeta.erase(b);
+   if(allowed&&canon)fastDims[canon]=(uint32_t(b->w)<<16)|uint32_t(b->h);
+   uint64_t fp=Fingerprint(b);
+   auto tag=assets.find(b);bool same=tag!=assets.end()&&Key(tag->second.name.c_str())==Key(n)&&tag->second.hash==fp;
+   if(!same&&shadows.count(b))ForgetShadow(b);
+   assets[b]={n?n:"",fp,same&&tag->second.hd&&shadows.count(b)!=0};
+  }
   nesting--;return b;
  }
  LONGLONG engineLoad=hitch?Now():0;Bitmap* b=fn(n);lastLoadTick=GetTickCount64();if(hitch)hEngLoadMs+=Ms(engineLoad);if(probe&&logFile){fprintf(logFile,"load call %s %dx%d\n",n,b?b->w:0,b?b->h:0);LogFlush();}{try{bool loaded=false;uint64_t fp=Valid(b)?Fingerprint(b):0;
-  if(Valid(b)){fastStubs.erase(b);auto tag=assets.find(b);uint32_t k=Key(n);bool same=tag!=assets.end()&&Key(tag->second.name.c_str())==k&&tag->second.hash==fp;auto sh=same&&tag->second.hd?shadows.find(b):shadows.end();
+  if(Valid(b)){fastStubs.erase(b);fastStubMeta.erase(b);auto tag=assets.find(b);uint32_t k=Key(n);bool same=tag!=assets.end()&&Key(tag->second.name.c_str())==k&&tag->second.hash==fp;auto sh=same&&tag->second.hd?shadows.find(b):shadows.end();
    if(!Off(OFF_REUSE)&&sh!=shadows.end()&&(!IsCG(k)||Off(OFF_ALT)||HasAlt(sh->second.get()))){loaded=true;hLoadReuse++;sh->second->age=++tick;}else{if(!same)ForgetShadow(b);loaded=LoadHD(b,n,fp);}}
   if(!loaded&&hdPack&&Valid(b)&&IsCG(Key(n))&&flowWarmStage!=2&&!IsChronicleLegacyArt(n)){cgApplyFailed=true;if(logFile){fprintf(logFile,"required_asset_failed key=%08x name=%s format=%d used=%llu\n",Key(n),n,b->format,used);fflush(logFile);}}if(Valid(b))assets[b]={n,fp,loaded};if(Valid(b)&&!b->format)PrefetchAfter(Key(n));}catch(const std::bad_alloc&){cgApplyFailed=true;if(logFile)fprintf(logFile,"asset allocation fallback\n");}nesting--;}return b;}
 static Bitmap* __cdecl Load(const char*n){return LoadCommon(oldLoad,n);}
 static Bitmap* __cdecl LoadDirect(const char*n){return LoadCommon(oldLoadDirect,n);}
 static int __cdecl Free(Bitmap* b,int force){
+ if(b&&force)FastStubPoolRemove(b);
  if(b&&!force&&flowWarmStage==2&&fastStubs.count(b)){
-  if(!b->keep&&fastStubPool.size()<32){b->keep=1;b->mask=nullptr;fastStubPool.push_back(b);return 0;}
+  fastStubs.erase(b);fastStubMeta.erase(b);
+  if(!b->keep&&!b->mask&&fastStubPool.size()<32){b->keep=1;fastStubPool.push_back(b);return 0;}
  }
  if(b && !force && b->keep)return oldFree(b,force);
- fastStubs.erase(b);HitchTime ht(hFreeMs);assets.erase(b);ForgetShadow(b);return oldFree(b,force);}
+ if(b){fastStubs.erase(b);fastStubMeta.erase(b);FastStubPoolRemove(b);}
+ HitchTime ht(hFreeMs);assets.erase(b);ForgetShadow(b);return oldFree(b,force);}
 using CopyFn=void(__cdecl*)(Bitmap*,Box*,Bitmap*,Box*);using AlphaFn=void(__cdecl*)(Bitmap*,Box*,Bitmap*,Box*,int);using TransformFn=void(__cdecl*)(Bitmap*,Box*,Bitmap*,Box*,double,double,double);
 static CopyFn oldCopy,oldSwap;static AlphaFn oldAlpha,oldMask;static TransformFn oldTransform;
 // One large 4x Copy/Mask/Alpha blit split into row bands over persistent workers. The engine's loops (0x442870, 0x440640,
@@ -732,12 +786,13 @@ static Variable reviewChronicle{0x8763b40au,0,0,-1};
 static Variable* ReviewChronicle(uint32_t hash){if(hash!=reviewChronicle.hash)return nullptr;reviewChronicle.value=reviewEnabled?~3:-1;return &reviewChronicle;}
 static Variable* FCVar(uint32_t,const Variable*);
 static bool FCReplaying();   // flow.inc: a story flow replay is on
+static bool FCLoadingActive();
 using VarFn=Variable*(__cdecl*)(Variable*,short*);using VarHashFn=Variable*(__cdecl*)(uint32_t);static VarFn oldVarFind,oldVarWrite;static VarHashFn oldVarHash;
 static void ChoiceAtWait(Variable*v);         // a choice waiting for the pause loop (below)
 static Variable* __cdecl VarFind(Variable*v,short*index){if(v&&v->scope==0){if(auto p=FCVar(v->hash,nullptr))return p;if(v->hash==flowFast.hash)return &flowFast;if(v->hash==flowMark.hash)return &flowMark;if(v->hash==configVisibleVar.hash)return &configVisibleVar;if(auto p=ReviewVar(v->hash))return p;if(auto p=ReviewChronicle(v->hash))return p;}Variable*p=oldVarFind(v,index);ChoiceAtWait(p);return p;}
 static bool MapTabPressed(const Variable*v);   // the text box's 「지도」 button (below)
 static void ReplayNoSave(Variable*v);         // a save or load chosen in a replay (below)
-static Variable* __cdecl VarWrite(Variable*v,short*index){if(MapTabPressed(v))return oldVarWrite(v,index);ReplayNoSave(v);if(v&&v->scope==0){if(auto p=FCVar(v->hash,v))return p;if(v->hash==flowFast.hash){flowFast.value=v->value;flowWarmStage=v->value;return &flowFast;}if(v->hash==flowMark.hash){flowMark.value=v->value;flowArriveTick=GetTickCount64();if(v->value>0){SetWindowTextW(Game(),L"레콘키스타 · 검수용 재생 (F11: 이야기 흐름)");if(forceStartupFullscreen){forceStartupFullscreen=false;PostMessageW(Game(),WM_KEYDOWN,VK_F4,0);}}if(logFile){fprintf(logFile,"flow_arrived=%d fast=%d\n",v->value,flowFast.value);fflush(logFile);}return &flowMark;}if(v->hash==configVisibleVar.hash){configVisibleVar.value=v->value;PostMessageW(Game(),WM_APP+81,0,0);return &configVisibleVar;}if(auto p=ReviewVar(v->hash))return p;}return oldVarWrite(v,index);}
+static Variable* __cdecl VarWrite(Variable*v,short*index){if(MapTabPressed(v))return oldVarWrite(v,index);ReplayNoSave(v);if(v&&v->scope==0){if(auto p=FCVar(v->hash,v))return p;if(v->hash==flowFast.hash){int st=v->value;if(FCLoadingActive()&&st==2&&fcStartStage<2)st=fcStartStage;int prev=flowWarmStage;flowFast.value=st;flowWarmStage=st;if(prev==2&&st!=2){fcStoryEntered=false;FastStubFinish();}return &flowFast;}if(v->hash==flowMark.hash){flowMark.value=v->value;flowArriveTick=GetTickCount64();if(v->value>0){SetWindowTextW(Game(),L"레콘키스타 · 검수용 재생 (F11: 이야기 흐름)");if(forceStartupFullscreen){forceStartupFullscreen=false;PostMessageW(Game(),WM_KEYDOWN,VK_F4,0);}}if(logFile){fprintf(logFile,"flow_arrived=%d fast=%d\n",v->value,flowFast.value);fflush(logFile);}return &flowMark;}if(v->hash==configVisibleVar.hash){configVisibleVar.value=v->value;PostMessageW(Game(),WM_APP+81,0,0);return &configVisibleVar;}if(auto p=ReviewVar(v->hash))return p;}return oldVarWrite(v,index);}
 static Variable* __cdecl VarHash(uint32_t hash){if(auto p=FCVar(hash,nullptr))return p;if(hash==flowFast.hash)return &flowFast;if(hash==flowMark.hash)return &flowMark;if(hash==configVisibleVar.hash)return &configVisibleVar;if(auto p=ReviewVar(hash))return p;if(auto p=ReviewChronicle(hash))return p;return oldVarHash(hash);}
 static Variable* VarOf(uint32_t hash){return oldVarHash?oldVarHash(hash):nullptr;}   // a VM variable by its hash, the engine's own lookup
 // The text box's buttons by key (11-25, the user: 「플레이 창에서 단축키로 게임 조작 가능하게. 지금은 하단 커맨드들은
@@ -1009,7 +1064,7 @@ static int WINAPI Present(HDC dc,int dx,int dy,int dw,int dh,int sx,int sy,int s
   if(gpuLostPending){bool fix=!Off(OFF_LOSSFIX);HandleGpuLoss(hwnd);if(fix){nesting++;s=nullptr;try{s=Get(b,{0,0,b->w,b->h},true);}catch(const std::bad_alloc&){}nesting--;}}
   HBRUSH black=(HBRUSH)GetStockObject(BLACK_BRUSH);RECT bars[4]={{0,0,v.x,cr.bottom},{v.x+v.w,0,cr.right,cr.bottom},{0,0,cr.right,v.y},{0,v.y+v.h,cr.right,cr.bottom}};for(auto& r:bars)if(r.right>r.left&&r.bottom>r.top)FillRect(dc,&r,black);
   SetStretchBltMode(dc,HALFTONE);SetBrushOrgEx(dc,0,0,nullptr);
-  if(gpuOn&&s&&s->gMain.Valid()&&s->pixels.empty()){GpuReadback(s->gMain,s->pixels,s->b.pitch);s->b.pixels=s->pixels.data();}
+  if(gpuOn&&s&&s->gMain.Valid()){GpuReadback(s->gMain,s->pixels,s->b.pitch);s->b.pixels=s->pixels.data();}
   if(s&&!s->pixels.empty()&&ScaledPresent(dc,x,y,w,h,sx,sy,sw,sh,s,usage,rop,&result)){}else if(s&&!s->pixels.empty())result=StretchDIBits(dc,x,y,w,h,sx*4,sy*4,sw*4,sh*4,s->pixels.data(),&s->info,usage,rop);else result=StretchDIBits(dc,x,y,w,h,sx,sy,sw,sh,bits,info,usage,rop);
  }
  QueryPerformanceCounter(&t1);if(hitch)hGdiMs+=1000.0*(t1.QuadPart-tget)/freq.QuadPart;if(perf&&logFile){fprintf(logFile,"perf_present seq=%u total_ms=%.3f sync_ms=%.3f gdi_ms=%.3f nearest_ms=%.3f decode_ms=%.3f compose_ms=%.3f assets=%llu blits=%llu\n",++pPresent,1000.0*(t1.QuadPart-t0.QuadPart)/freq.QuadPart,1000.0*(tget-t0.QuadPart)/freq.QuadPart,1000.0*(t1.QuadPart-tget)/freq.QuadPart,pNearest,pDecode,pCompose,loads,blits);

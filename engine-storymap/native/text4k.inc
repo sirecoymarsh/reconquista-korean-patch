@@ -47,7 +47,6 @@ static int Kernel(const unsigned char* p,int pitch,int bx,int by){auto q=[&](int
  int s=2*(q(1,1)+q(2,1)+q(1,2)+q(2,2))+q(0,0)+q(1,0)+q(2,0)+q(3,0)+q(0,3)+q(1,3)+q(2,3)+q(3,3)+q(0,1)+q(3,1)+q(0,2)+q(3,2);return s/20;}
 using TextLineFn=int(__cdecl*)(void*,void*,void*,void*,void*,void*,void*,void*);static TextLineFn oldTextLine;
 static int __cdecl TextLine(void*a,void*b,void*c,void*d,void*e,void*f,void*g,void*h){   // 0x413ab0 takes 5; the rest are the caller's
- if(flowWarmStage==2&&fcStoryEntered&&!nesting)return 0;   // fast-forward under jump cover: skip 41,525 discarded GDI TextOutA lines!
  static const bool force1x=GetEnvironmentVariableW(L"RECON_TEXT_1X",nullptr,0)>0;if(force1x)*(int*)0x47af3c=0;   // tests: the engine's 1x path, as while skipping
  bool scale4=((int(__cdecl*)())0x4146b0)()!=0;textActive=scale4&&!nesting;textStyle=a;line4Ready=false;if(!scale4&&!nesting)lines1x++;if(perf&&logFile&&!nesting){fprintf(logFile,"text_line 4x=%d smoothing=%d%c",int(scale4),*(int*)0x47af3c,10);fflush(logFile);}
  if(nesting)linesNested++;if(textDepth)linesInner++;textDepth++;
@@ -142,7 +141,6 @@ static void Blend4(unsigned char* d,const unsigned char* cov,int n,uint32_t colo
   d[0]=(unsigned char)((d[0]*m+B*k)>>8);d[1]=(unsigned char)((d[1]*m+G*k)>>8);d[2]=(unsigned char)((d[2]*m+R*k)>>8);}}
 using LineBlendFn=void(__cdecl*)(Bitmap*,Box*,Bitmap*,POINT*,uint32_t);static LineBlendFn oldLineBlend;
 static void __cdecl LineBlend(Bitmap* src,Box* rect,Bitmap* dst,POINT* at,uint32_t color){
- if(flowWarmStage==2&&fcStoryEntered&&!nesting)return;
  bool mine=textActive&&line4Ready&&src==LineBitmap()&&rect&&at&&Valid(dst)&&!dst->format&&!nesting&&flowWarmStage!=2;Shadow*s=nullptr; Box box{at?at->x:0,at?at->y:0,rect?rect->w:0,rect?rect->h:0};
  if(mine){nesting++;try{s=Get(dst,box,true,true);}catch(const std::bad_alloc&){s=nullptr;}nesting--;if(s)SettleFor(s);}   // the page's 4x as it was before this layer
  oldLineBlend(src,rect,dst,at,color);

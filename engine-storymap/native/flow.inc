@@ -27,6 +27,7 @@ static bool fcOverScene=false;
 static bool fcReplay=false,fcReplayHasSave=false,fcReplayWasProtected=false,fcCover=false,fcTitleQueued=false,fcReturnWait=false;
 static int fcReplayChapter=-1,fcReplayStage=0,fcConvert=0,fcReopen=0,fcReopenChapter=-1,fcHereBefore=-1;
 static bool FCReplaying(){return fcReplay&&fcReplayStage>=1&&fcReplayStage<3;}
+static bool FCLoadingActive(){return fcLoading;}
 static ULONGLONG fcCoverSince=0,fcStoryTick=0,fcReplayPlayTick=0,fcReopenArm=0;static std::wstring fcCoverText;static wchar_t fcTitleBefore[256]{};
 static const char FC_RETURN[]="savedata\\majiro_9996.sav";static const UINT FC_COVER_TIMER=0x7e61,FC_REOPEN_TIMER=0x7e62,WM_FCREOPEN=WM_APP+0x7e0;
 enum {FC_IN_VM,FC_IN_WAIT,FC_IN_STEP};
@@ -98,8 +99,8 @@ static Variable* FCVar(uint32_t hash,const Variable*write=nullptr){for(auto&v:fc
   if(flowFast.value){*(int*)0x494894=1;if(flowWarmStage==2)fcStoryEntered=true;}
   if(!flowFast.value&&fcReplay&&fcReplayStage>=2&&FCReplayLeft(id)){if(fcReplayStage==2)FCReplayReturn("chapter_end",FC_IN_VM);return &v;}
   if(!flowFast.value){if(fcNodes.empty())FCLoad();FCMark(id);}
-  if(flowFast.value&&id==fcVisual){flowFast.value=flowWarmStage=1;fcStoryEntered=false;FastStubFlush();}
-  if(flowFast.value&&id==fcTarget){flowFast.value=flowWarmStage=0;fcStoryEntered=false;FastStubFlush();fcVars[0].value=0;flowMark.value=fcPending+1;flowArriveTick=GetTickCount64();fcLoading=false;probeShots=0;FCMark(id);FCCover(false);
+  if(flowFast.value&&fcVisual>=0&&id==fcVisual){flowFast.value=flowWarmStage=1;fcStoryEntered=false;FastStubFinish();}
+  if(flowFast.value&&id==fcTarget){flowFast.value=flowWarmStage=0;fcStoryEntered=false;FastStubFinish();fcVars[0].value=0;flowMark.value=fcPending+1;flowArriveTick=GetTickCount64();fcLoading=false;probeShots=0;FCMark(id);FCCover(false);
    *(int*)0x494894=*(int*)0x494898=*(int*)0x4948a0=0;
    if(fcReplay){fcReplayStage=2;fcReplayPlayTick=GetTickCount64();if(!fcTitleBefore[0])GetWindowTextW(Game(),fcTitleBefore,256);SetWindowTextW(Game(),L"레콘키스타 · 다시보기 중 · Esc 끝내기 · F11 이야기 흐름");}
    else if(fcProtected)SetWindowTextW(Game(),L"레콘키스타 · 검수 중 (저장 보호) · F11 이야기 흐름");
@@ -122,9 +123,12 @@ static bool FCPrepare(int node,bool replay=false,bool isolate=true){if(node<0||n
  if(!fcProtected&&isolate){if(!replay||fcSaveDir.empty()){wchar_t path[MAX_PATH];swprintf_s(path,L"%s\\savedata-review-%lu-%llu",root,GetCurrentProcessId(),GetTickCount64());fcSaveDir=path;if(!FCCopyTree(std::wstring(root)+L"\\savedata",fcSaveDir)){fcStatus=L"검수용 저장 폴더를 만들 수 없어 이동하지 않았습니다.";return false;}}
   fcProtected=true;FCLog(replay?"savedata_isolated replay":"savedata_isolated");}
  std::vector<int>path;int p=fcNodes[node].gid;while(p>=0&&path.size()<=fcCode.size()){path.push_back(p);p=fcCode[p].parent;}if(path.size()>fcCode.size())return false;std::reverse(path.begin(),path.end());fcRoute.clear();fcValues.clear();for(size_t i=0;i+1<path.size();i++)fcRoute[path[i]]=path[i+1];for(auto&s:fcSelections){int v=s.fallback;for(auto b:s.choices){auto it=fcRoute.find(b.first);if(it!=fcRoute.end()&&it->second==fcCode[b.first].fall){v=b.second;break;}}fcValues[s.gid]=v;}
- fcVisual=path.front();for(size_t i=0;i+1<path.size();i++)if(fcCode[path[i]].visual)fcVisual=path[i];fcTarget=fcNodes[node].gid;
- fcVars[9].value=0;if(replay&&int(fcCode.size())==FC_STYLE_CODE){int ch=fcNodes[node].chapter,first=ch>=0&&ch<int(std::size(FC_CHAPTER_FIRST))?FC_CHAPTER_FIRST[ch]:-1;
-  size_t at=std::find(path.begin(),path.end(),first)-path.begin();static std::unordered_map<int,int> styleAt;
+ size_t startIdx=0;
+ if(replay&&int(fcCode.size())==FC_STYLE_CODE){int ch=fcNodes[node].chapter,first=ch>=0&&ch<int(std::size(FC_CHAPTER_FIRST))?FC_CHAPTER_FIRST[ch]:-1;
+  auto itFirst=std::find(path.begin(),path.end(),first);if(itFirst!=path.end())startIdx=size_t(itFirst-path.begin());}
+ fcVisual=-1;for(size_t i=startIdx;i+1<path.size();i++)if(fcCode[path[i]].visual)fcVisual=path[i];
+ fcStartStage=(fcVisual>=0)?2:1;fcTarget=fcNodes[node].gid;
+ fcVars[9].value=0;if(replay&&int(fcCode.size())==FC_STYLE_CODE){size_t at=startIdx;static std::unordered_map<int,int> styleAt;
   if(styleAt.empty()){for(auto&c:FC_STYLE_CALLS)styleAt[c[0]]=c[1];for(int g:FC_STYLE_VIEWS)styleAt[g]=0;}
   for(size_t i=at;i-->0;){auto it=styleAt.find(path[i]);if(it==styleAt.end())continue;int v=it->second;
    if(!v){auto pick=fcValues.find(path[i]);v=pick!=fcValues.end()&&pick->second>=0&&pick->second<int(std::size(FC_STYLE_VIEW))?FC_STYLE_VIEW[pick->second]:0;}
@@ -138,8 +142,8 @@ static int __cdecl FCLoop(){
  int result=fcOldLoop();
  if(fcConvert&&result==5){result=fcConvert;fcConvert=0;*(int*)0x494888=result;}
  if(fcReopen==1&&(result==2||result==5))fcReopen=2;
- if(fcTitleQueued&&result==5){fcTitleQueued=false;strcpy_s((char*)0x513430,260,"start");fcVars[0].value=0;flowFast.value=flowWarmStage=0;fcStoryEntered=false;FastStubFlush();configVisibleVar.value=0;FCLog("replay_to_title");return 5;}
- if(fcQueued&&fcPending>=0&&result==5){fcQueued=false;strcpy_s((char*)0x513430,260,"start");flowFast.value=flowWarmStage=2;fcStoryEntered=false;flowMark.value=0;configVisibleVar.value=0;char b[120];sprintf_s(b,"scheduler_restart order=%d result=%d chapter=%d style=%d",fcPending+1,result,fcVars[8].value-1,fcVars[9].value);FCLog(b);return 5;}return result;}
+ if(fcTitleQueued&&result==5){fcTitleQueued=false;strcpy_s((char*)0x513430,260,"start");fcVars[0].value=0;flowFast.value=flowWarmStage=0;fcStoryEntered=false;FastStubFinish();configVisibleVar.value=0;FCLog("replay_to_title");return 5;}
+ if(fcQueued&&fcPending>=0&&result==5){fcQueued=false;strcpy_s((char*)0x513430,260,"start");flowFast.value=flowWarmStage=fcStartStage;fcStoryEntered=false;flowMark.value=0;configVisibleVar.value=0;char b[120];sprintf_s(b,"scheduler_restart order=%d result=%d chapter=%d style=%d stage=%d",fcPending+1,result,fcVars[8].value-1,fcVars[9].value,fcStartStage);FCLog(b);return 5;}return result;}
 static bool FCInputMessage(UINT m){return (m>=WM_KEYFIRST&&m<=WM_KEYLAST)||(m>=WM_MOUSEFIRST&&m<=WM_MOUSELAST)||m==WM_INPUT||m==WM_COMMAND||m==WM_TIMER;}
 
 // ------------------------------------------------------------------------------------------------ 다시보기: save, cover, return
@@ -869,7 +873,7 @@ void FCChronicleUp(){if(!fcCoverChronicle)return;fcCoverChronicle=false;FCCover(
 static LRESULT CALLBACK FCProc(HWND h,UINT m,WPARAM w,LPARAM l){int x=(short)LOWORD(l),y=(short)HIWORD(l);
  if(m==WM_TIMER&&w==FC_REOPEN_TIMER){ULONGLONG now=GetTickCount64();
   if(fcReopen==3&&((now-lastLoadTick>120&&now-fcReopenArm>80)||now-fcReopenArm>8000)){KillTimer(h,FC_REOPEN_TIMER);fcReopen=0;PostMessageW(Game(),WM_FCREOPEN,0,0);}return 0;}
- if(fcCover&&!fcOpen){if(m==WM_TIMER&&w==FC_COVER_TIMER){if(GetTickCount64()-fcCoverSince>(fcCoverChronicle?3000u:120000u)){FCLog("cover_timeout");if(!fcCoverChronicle&&fcLoading){fcLoading=false;fcQueued=false;flowFast.value=flowWarmStage=0;fcStoryEntered=false;FastStubFlush();*(int*)0x494894=*(int*)0x494898=*(int*)0x4948a0=0;FCLog("cover_timeout: fast run stopped");}fcCoverChronicle=false;FCCover(false);}return 0;}if(FCInputMessage(m)||m==WM_MOUSELEAVE)return 0;}
+ if(fcCover&&!fcOpen){if(m==WM_TIMER&&w==FC_COVER_TIMER){if(GetTickCount64()-fcCoverSince>(fcCoverChronicle?3000u:120000u)){FCLog("cover_timeout");if(!fcCoverChronicle&&fcLoading){fcLoading=false;fcQueued=false;flowFast.value=flowWarmStage=0;fcStoryEntered=false;FastStubFinish();*(int*)0x494894=*(int*)0x494898=*(int*)0x4948a0=0;FCLog("cover_timeout: fast run stopped");}fcCoverChronicle=false;FCCover(false);}return 0;}if(FCInputMessage(m)||m==WM_MOUSELEAVE)return 0;}
  if(fcAsk&&fcOpen&&!fcOverScene){auto hit=[&](){float lx=LX(x),ly=LY(y);const RECT*r[3]={&fcAskYes,&fcAskNo,&fcAskBox};for(int k=0;k<3;k++)if(lx>=r[k]->left&&lx<r[k]->right&&ly>=r[k]->top&&ly<r[k]->bottom)return k;return -1;};
   if(m==WM_KEYDOWN){if(w==VK_RETURN||w=='Y')FCAskAnswer(true);else if(w==VK_ESCAPE||w=='N')FCAskAnswer(false);else if(w==VK_SPACE){fcAskNever=!fcAskNever;FCRedraw();}return 0;}
   if(m==WM_MOUSEMOVE){int k=hit();if(k!=fcAskHot){fcAskHot=k;FCRedraw();}return 0;}
