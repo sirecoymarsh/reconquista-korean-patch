@@ -760,7 +760,7 @@ static void FCRender(HWND,HDC target=nullptr,bool copyToDC=false){
   }
  }
  HRESULT hr=fcHrt->EndDraw();
- if(hr==D2DERR_RECREATE_TARGET)FCD2DDropTarget();
+ if(hr==D2DERR_RECREATE_TARGET){FCD2DDropTarget();if(!Off(OFF_REDRAWLOST)&&fcWindow)InvalidateRect(fcWindow,nullptr,FALSE);}   // review fix (A2): the lost frame never reached the screen
  double ms=Ms(t0);
  if(logFile){fprintf(logFile,"inflow render page=%d ms=%.1f size=%ldx%ld d2d=1\n",fcPage,ms,r.right,r.bottom);if(probe||perf||hitch)fflush(logFile);}
 }
