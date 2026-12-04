@@ -441,7 +441,9 @@ static void SpriteIndex(){static bool read=false;if(read)return;read=true;wchar_
 static bool IsChronicleLegacyArt(const char*name){
  if(!name||!*name)return false;
  return strstr(name,"\x83\x4e\x83\x8d\x83\x6a\x83\x4e\x83\x8b")!=nullptr      // クロニクル*
-     || strstr(name,"\x96\xbc\x91\x4f\x83\x76\x83\x8c\x81\x5b\x83\x67\x5f")!=nullptr  // 名前プレート_*
+     // Review fix (B1): 名前プレート_* is also the message window's name plate (설계도.md), not chronicle-only; the old DLL gave
+     // it 4x art. RECON_OFF=plate4k skips it again.
+     || (Off(OFF_PLATE4K)&&strstr(name,"\x96\xbc\x91\x4f\x83\x76\x83\x8c\x81\x5b\x83\x67\x5f")!=nullptr)  // 名前プレート_*
      || strstr(name,"\x96\xda\x89\x42\x82\xb5")!=nullptr                      // 目隠し
      || strstr(name,"\x89\x45\x8f\xe3\x81\xa3\x83\x5f\x81\x5b\x83\x4e")!=nullptr;     // 右上▲ダーク
 }
