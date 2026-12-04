@@ -416,12 +416,12 @@ static void Join(Shadow*s){DecodeJob*j=s->job;if(!j)return;s->job=nullptr;LONGLO
   if(SUCCEEDED(j->hr)&&j->gpuTex.Valid()){
    GpuTex& target=(j->selectable&&!cg4k)?s->gAlt:s->gMain;
    GpuTex& other=(j->selectable&&!cg4k)?s->gMain:s->gAlt;
+   if(!Off(OFF_RECYCLEFLUSH)&&!gpuBatch.empty())GpuFlush();   // review fix (H6): queued draws may still read target's views
    GpuRecycleTex(target);
    j->gpuTex.shared=true;target=j->gpuTex;
    GpuKeepArt(j->key,j->w,j->h,j->format,std::move(j->gpuTex),false);
    if(j->patch&&!j->baseReady&&j->gpuBase.Valid())GpuKeepArt(j->baseKey,j->w,j->h,j->format,std::move(j->gpuBase),false);
    if(j->selectable){GpuBasePixels(other,b);s->hasAlt=true;}
-   if(!Off(OFF_RECYCLEFLUSH)&&!gpuBatch.empty())GpuFlush();   // review fix (H6): queued draws may still read target's views
    s->blank=false;
   }else{Unblank(s,b);if(auto tag=assets.find(b);tag!=assets.end())tag->second.hd=false;if(j->selectable)cgApplyFailed=true;if(logFile){fprintf(logFile,"asset error %08x hr=%08lx\n",j->key,j->hr);fflush(logFile);}}
  }else{
@@ -463,6 +463,7 @@ static bool LoadHD(Bitmap* b,const char* name,uint64_t fp){if(flowWarmStage==2||
   if(const GpuDecoded* ghit=GpuCachedArt(art,w,h,b->format)){
    GpuTex& target=(selectable&&!cg4k)?s->gAlt:s->gMain;
    GpuTex& other=(selectable&&!cg4k)?s->gMain:s->gAlt;
+   if(!Off(OFF_RECYCLEFLUSH)&&!gpuBatch.empty())GpuFlush();   // review fix (H6): as in ForgetShadow
    GpuRecycleTex(target);
    target=ghit->tex;
    if(selectable)GpuBasePixels(other,b);
@@ -470,7 +471,6 @@ static bool LoadHD(Bitmap* b,const char* name,uint64_t fp){if(flowWarmStage==2||
    if(perf&&logFile)fprintf(logFile,"perf_load key=%08x size=%dx%d cg=%d cached=1 src=gpu_cache ms=%.2f\n",key,b->w,b->h,selectable,Ms(lt0));
   }else{
    auto*j=new DecodeJob();j->s=s;j->b=b;j->key=art;j->w=w;j->h=h;j->format=b->format;j->pitch=s->b.pitch;j->selectable=selectable;j->jxl=jx;j->png=png;j->toGpu=true;
-   if(!Off(OFF_RECYCLEFLUSH)&&!gpuBatch.empty())GpuFlush();   // review fix (H6): as in ForgetShadow
    wcscpy_s(j->path,path);wcscpy_s(j->jpath,jpath);j->submitted=lt0;
    if(b->format&&!AuthoredGlyphMask(art)){j->mask1x.assign(b->pixels,b->pixels+size_t(b->pitch)*b->h);j->mask1xPitch=b->pitch;}
    if(patch){j->patch=true;j->baseKey=patch->base;j->box=patch->box;j->ppng=ppng;j->pjxl=pjx;wcscpy_s(j->ppath,ppath);wcscpy_s(j->pjpath,pjpath);
@@ -979,13 +979,6 @@ static void ProbeConfig(){
 static BOOL WINAPI WindowShow(HWND h,int cmd){if(probe&&h==Game())cmd=SW_HIDE;return ShowWindow(h,cmd);}
 #include "scaled_present.inc"
 #include "defer.inc"
-static int WINAPI Present(HDC dc,int dx,int dy,int dw,int dh,int sx,int sy,int sw,int sh,const void* bits,const BITMAPINFO* info,UINT usage,DWORD rop){Init();Bitmap* b=*(Bitmap**)0x56a6a8;HWND hwnd=WindowFromDC(dc);if(probe&&logFile){fprintf(logFile,"present attempt hwnd=%p game=%p bits=%p main=%p valid=%d\n",hwnd,Game(),bits,b?b->pixels:nullptr,Valid(b));LogFlush();}if(!Valid(b)||bits!=b->pixels||hwnd!=Game())return StretchDIBits(dc,dx,dy,dw,dh,sx,sy,sw,sh,bits,info,usage,rop);
- HitchFrame();FinishFrame();if(cproto::Covered()||(flowFast.value!=0&&fcCover)){frames++;return dh;}   // covered by 연표 or fast-jump cover
- LARGE_INTEGER t0,t1;QueryPerformanceCounter(&t0);nesting++;Shadow*s=nullptr;try{s=Get(b,{0,0,b->w,b->h},true);}catch(const std::bad_alloc&){}nesting--;auto tget=Now();auto v=Viewport(hwnd);RECT cr{};GetClientRect(hwnd,&cr);
- int x=v.x+MulDiv(dx,v.w,800),y=v.y+MulDiv(dy,v.h,600),w=MulDiv(dw,v.w,800),h=MulDiv(dh,v.h,600);
- int result=dh;
- if(gpuOn&&s&&s->gMain.Valid()&&rop==SRCCOPY&&GpuPresentFrame(hwnd,x,y,w,h,sx,sy,sw,sh,s->gMain)){
-  result=dh;
 // Review fix (H2): after a lost device the shadows live only in VRAM (pixels empty, b.pixels null), and with gpuOn off the CPU
 // blits (Get -> Nearest, Copy, Blend) would write through those null pointers, while the canvas child kept covering the GDI
 // picture. Here, between operations (the Present hook, where the LRU eviction also runs), drop the canvas and every shadow
@@ -1005,7 +998,15 @@ static void HandleGpuLoss(HWND hwnd){
  if(hwnd)InvalidateRect(hwnd,nullptr,FALSE);
  if(logFile){fprintf(logFile,"gpu_lost_fallback shadows=%zu left=%zu ms=%.1f\n",n,shadows.size(),Ms(t0));fflush(logFile);}
 }
+static int WINAPI Present(HDC dc,int dx,int dy,int dw,int dh,int sx,int sy,int sw,int sh,const void* bits,const BITMAPINFO* info,UINT usage,DWORD rop){Init();Bitmap* b=*(Bitmap**)0x56a6a8;HWND hwnd=WindowFromDC(dc);if(probe&&logFile){fprintf(logFile,"present attempt hwnd=%p game=%p bits=%p main=%p valid=%d\n",hwnd,Game(),bits,b?b->pixels:nullptr,Valid(b));LogFlush();}if(!Valid(b)||bits!=b->pixels||hwnd!=Game())return StretchDIBits(dc,dx,dy,dw,dh,sx,sy,sw,sh,bits,info,usage,rop);
+ HitchFrame();FinishFrame();if(cproto::Covered()||(flowFast.value!=0&&fcCover)){frames++;return dh;}   // covered by 연표 or fast-jump cover
+ LARGE_INTEGER t0,t1;QueryPerformanceCounter(&t0);nesting++;Shadow*s=nullptr;try{s=Get(b,{0,0,b->w,b->h},true);}catch(const std::bad_alloc&){}nesting--;auto tget=Now();auto v=Viewport(hwnd);RECT cr{};GetClientRect(hwnd,&cr);
+ int x=v.x+MulDiv(dx,v.w,800),y=v.y+MulDiv(dy,v.h,600),w=MulDiv(dw,v.w,800),h=MulDiv(dh,v.h,600);
+ int result=dh;
+ if(gpuOn&&s&&s->gMain.Valid()&&rop==SRCCOPY&&GpuPresentFrame(hwnd,x,y,w,h,sx,sy,sw,sh,s->gMain)){
+  result=dh;
  }else{
+  if(gpuLostPending){bool fix=!Off(OFF_LOSSFIX);HandleGpuLoss(hwnd);if(fix){nesting++;s=nullptr;try{s=Get(b,{0,0,b->w,b->h},true);}catch(const std::bad_alloc&){}nesting--;}}
   HBRUSH black=(HBRUSH)GetStockObject(BLACK_BRUSH);RECT bars[4]={{0,0,v.x,cr.bottom},{v.x+v.w,0,cr.right,cr.bottom},{0,0,cr.right,v.y},{0,v.y+v.h,cr.right,cr.bottom}};for(auto& r:bars)if(r.right>r.left&&r.bottom>r.top)FillRect(dc,&r,black);
   SetStretchBltMode(dc,HALFTONE);SetBrushOrgEx(dc,0,0,nullptr);
   if(gpuOn&&s&&s->gMain.Valid()&&s->pixels.empty()){GpuReadback(s->gMain,s->pixels,s->b.pitch);s->b.pixels=s->pixels.data();}
@@ -1013,7 +1014,6 @@ static void HandleGpuLoss(HWND hwnd){
  }
  QueryPerformanceCounter(&t1);if(hitch)hGdiMs+=1000.0*(t1.QuadPart-tget)/freq.QuadPart;if(perf&&logFile){fprintf(logFile,"perf_present seq=%u total_ms=%.3f sync_ms=%.3f gdi_ms=%.3f nearest_ms=%.3f decode_ms=%.3f compose_ms=%.3f assets=%llu blits=%llu\n",++pPresent,1000.0*(t1.QuadPart-t0.QuadPart)/freq.QuadPart,1000.0*(tget-t0.QuadPart)/freq.QuadPart,1000.0*(t1.QuadPart-tget)/freq.QuadPart,pNearest,pDecode,pCompose,loads,blits);
    {double by[5]{};int n[5]{};const char*kinds="CSAMT";for(auto&e:blitStats){int k=int(strchr(kinds,e.kind)-kinds);by[k]+=e.ms;n[k]++;}std::sort(blitStats.begin(),blitStats.end(),[](const BlitStat&p,const BlitStat&q){return p.ms>q.ms;});
-  if(gpuLostPending){bool fix=!Off(OFF_LOSSFIX);HandleGpuLoss(hwnd);if(fix){nesting++;s=nullptr;try{s=Get(b,{0,0,b->w,b->h},true);}catch(const std::bad_alloc&){}nesting--;}}
     fprintf(logFile,"perf_blits C=%d/%.2f S=%d/%.2f A=%d/%.2f M=%d/%.2f T=%d/%.2f top=",n[0],by[0],n[1],by[1],n[2],by[2],n[3],by[3],n[4],by[4]);for(size_t i=0;i<blitStats.size()&&i<6;i++)fprintf(logFile,"%c:%dx%d:%.2f ",blitStats[i].kind,blitStats[i].w,blitStats[i].h,blitStats[i].ms);fprintf(logFile,"\n");blitStats.clear();}
    fflush(logFile);hDecodeDone+=pDecode;hNearestDone+=pNearest;hComposeDone+=pCompose;pNearest=pDecode=pCompose=0;}if(frames==1||frames%600==0)CrashlogInstall();frames++;if(logFile&&(frames==1||frames%300==0)){fprintf(logFile,"frame=%llu assets=%llu blits=%llu memory=%llu fallback_pixels=%llu present_ms=%.2f physical=%dx%d gpu=%d\n",frames,loads,blits,used,fallbackPixels,1000.0*(t1.QuadPart-t0.QuadPart)/freq.QuadPart,cr.right,cr.bottom,int(gpuOn));if(hCancelFreed!=hCancelFreedLogged){hCancelFreedLogged=hCancelFreed;fprintf(logFile,"decode_cancel_freed total=%llu\n",hCancelFreed);}fflush(logFile);}
  // LRU eviction is only between operations; live local Shadow pointers are never evicted.

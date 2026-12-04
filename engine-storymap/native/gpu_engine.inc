@@ -78,11 +78,11 @@ static constexpr size_t MAX_GPU_INST = 4096;
 static std::vector<GpuOp> gpuBatch;
 static std::unordered_set<ID3D11Texture2D*> gpuDirtyRts;
 static std::vector<Microsoft::WRL::ComPtr<ID3D11Resource>> gpuBatchHold; // keep SRVs/RTs alive until flush
-
 // Review fix (H1): gpuBatch keeps the views as bare pointers, and holding only the textures does not keep a view alive.
 // A slot that grows (GpuEnsureDefault -> Reset), a recycled shadow, or a cache eviction before GpuFlush left GpuFlush
 // binding freed SRVs/RTVs. Hold the views too (a view also holds its texture). RECON_OFF=viewhold restores the old way.
 static std::vector<Microsoft::WRL::ComPtr<ID3D11View>> gpuBatchViews;
+
 // Auto-mode cached overlay texture on GPU (zero per-frame GDI)
 static GpuTex gpuAutoTex;
 static int gpuAutoRate = -1, gpuAutoW = 0, gpuAutoH = 0;
@@ -372,6 +372,7 @@ static void GpuFlush() {
     gpuDirtyRts.clear();
     gpuUploadInFlight.clear();
     gpuBatchHold.clear();
+    gpuBatchViews.clear();
 }
 
 static void GpuFlushIfReading(ID3D11Texture2D* tex) {
@@ -379,7 +380,6 @@ static void GpuFlushIfReading(ID3D11Texture2D* tex) {
 }
 
 static void GpuEmitQuad(GpuTex& dst, const GpuTex* src, const GpuTex* mask, ID3D11ShaderResourceView* palSrv, GpuOpKind kind, const GpuQuadInst& inst) {
-    gpuBatchViews.clear();
     if (src && src->tex) GpuFlushIfReading(src->tex.Get());
     if (mask && mask->tex) GpuFlushIfReading(mask->tex.Get());
     if (gpuBatch.size() >= MAX_GPU_INST) GpuFlush();
@@ -388,6 +388,11 @@ static void GpuEmitQuad(GpuTex& dst, const GpuTex* src, const GpuTex* mask, ID3D
     gpuBatchHold.push_back(dst.tex);
     if (src && src->tex) gpuBatchHold.push_back(src->tex);
     if (mask && mask->tex) gpuBatchHold.push_back(mask->tex);
+    if (!Off(OFF_VIEWHOLD)) {
+        if (dst.rtv) gpuBatchViews.push_back(dst.rtv);
+        if (src && src->srv) gpuBatchViews.push_back(src->srv);
+        if (mask && mask->srv) gpuBatchViews.push_back(mask->srv);
+    }
 }
 
 static GpuTex GpuCloneToRT(const GpuTex& src) {
@@ -395,11 +400,6 @@ static GpuTex GpuCloneToRT(const GpuTex& src) {
     GpuTex dst = GpuAllocRT(src.w, src.h, dstFmt);
     if (!dst.Valid()) return {};
     GpuFlushIfReading(src.tex.Get());
-    if (!Off(OFF_VIEWHOLD)) {
-        if (dst.rtv) gpuBatchViews.push_back(dst.rtv);
-        if (src && src->srv) gpuBatchViews.push_back(src->srv);
-        if (mask && mask->srv) gpuBatchViews.push_back(mask->srv);
-    }
     if (src.fmt == dstFmt) {
         gpuCtx->CopyResource(dst.tex.Get(), src.tex.Get());
     } else {
@@ -465,6 +465,11 @@ static GpuTex* GpuUpload1xSubbox(Bitmap* b, Box box) {
     } else {
         if (b->format) { slot = &gpuUpload8[gpuUp8Idx]; gpuUp8Idx = (gpuUp8Idx + 1) & 3; }
         else { slot = &gpuUpload24[gpuUp24Idx]; gpuUp24Idx = (gpuUp24Idx + 1) & 3; }
+        // H1 evidence: a slot that grows while queued draws still read it (safe only because the batch now holds the views)
+        static unsigned growLogged = 0;
+        if (slot->Valid() && (slot->w < box.w || slot->h < box.h) && gpuUploadInFlight.count(slot->tex.Get()) && logFile && growLogged < 20) {
+            growLogged++; fprintf(logFile, "gpu_upload_grow_inflight slot=%dx%d box=%dx%d fmt=%d held=%d\n", slot->w, slot->h, box.w, box.h, b->format, int(!Off(OFF_VIEWHOLD))); fflush(logFile);
+        }
         if (!GpuEnsureDefault(*slot, std::max(800, box.w), std::max(600, box.h), fmt)) return nullptr;
     }
     if (gpuUploadInFlight.count(slot->tex.Get())) GpuFlush();
@@ -472,11 +477,6 @@ static GpuTex* GpuUpload1xSubbox(Bitmap* b, Box box) {
     UINT pitch = UINT(size_t(box.w) * bpp);
     size_t need = size_t(pitch) * size_t(box.h);
     if (gpuPackBuf.size() < need) gpuPackBuf.resize(need);
-        // H1 evidence: a slot that grows while queued draws still read it (safe only because the batch now holds the views)
-        static unsigned growLogged = 0;
-        if (slot->Valid() && (slot->w < box.w || slot->h < box.h) && gpuUploadInFlight.count(slot->tex.Get()) && logFile && growLogged < 20) {
-            growLogged++; fprintf(logFile, "gpu_upload_grow_inflight slot=%dx%d box=%dx%d fmt=%d held=%d\n", slot->w, slot->h, box.w, box.h, b->format, int(!Off(OFF_VIEWHOLD))); fflush(logFile);
-        }
     if (b->format) {
         for (int y = 0; y < box.h; y++)
             memcpy(gpuPackBuf.data() + size_t(y) * pitch, b->pixels + size_t(box.y + y) * b->pitch + box.x, size_t(box.w));
