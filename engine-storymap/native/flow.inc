@@ -478,10 +478,12 @@ static void D2DViewIcon(float x,float y,int count){
  if(!fcRT)return;
  float r=5;D2D1_ELLIPSE el=D2D1::Ellipse(D2D1::Point2F(x+r,y+0.6f*r),r,0.6f*r);
  fcRT->PushAxisAlignedClip(D2D1::RectF(x-1,y-1,x+2*r+1,y+0.6f*r),D2D1_ANTIALIAS_MODE_ALIASED);
- fcBrush->SetColor(FCCol(RGB(222,40,70)));fcRT->DrawEllipse(el,fcBrush.Get(),1.4f);
+ // review fix (A4): the old GDI Arc (counter-clockwise) put purple on the upper half and red on the lower one
+ const COLORREF upper=Off(OFF_ICONCOLOR)?RGB(222,40,70):RGB(110,60,230),lower=Off(OFF_ICONCOLOR)?RGB(110,60,230):RGB(222,40,70);
+ fcBrush->SetColor(FCCol(upper));fcRT->DrawEllipse(el,fcBrush.Get(),1.4f);
  fcRT->PopAxisAlignedClip();
  fcRT->PushAxisAlignedClip(D2D1::RectF(x-1,y+0.6f*r,x+2*r+1,y+1.2f*r+1),D2D1_ANTIALIAS_MODE_ALIASED);
- fcBrush->SetColor(FCCol(RGB(110,60,230)));fcRT->DrawEllipse(el,fcBrush.Get(),1.4f);
+ fcBrush->SetColor(FCCol(lower));fcRT->DrawEllipse(el,fcBrush.Get(),1.4f);
  fcRT->PopAxisAlignedClip();
  if(count>1)D2DText(std::to_wstring(count),x+2*r+2.5f,y+.6f*r,false,9,RGB(200,196,214),0,false);
 }
