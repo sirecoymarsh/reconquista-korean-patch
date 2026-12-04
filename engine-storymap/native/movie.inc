@@ -16,5 +16,5 @@ static BOOL WINAPI MovieMove(HWND h,int x,int y,int w,int ht,BOOL repaint){
  if(IsMovieWindow(h)){movieWnd=h;movieLogical={x,y,w,ht};return FitMovie(true);}return MoveWindow(h,x,y,w,ht,repaint);}
 static HWND __cdecl MovieCreate(HWND parent,HINSTANCE inst,DWORD style,LPCSTR file){
  if(flowFast.value){if(logFile){fprintf(logFile,"movie_skipped_in_jump fast=%d\n",flowFast.value);fflush(logFile);}return nullptr;}
- HWND h=oldMciCreate?oldMciCreate(parent,inst,style,file):nullptr;if(h)movieWnd=h;
+ HWND h=oldMciCreate?oldMciCreate(parent,inst,style,file):nullptr;if(h){movieWnd=h;SetWindowPos(h,HWND_TOP,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);}
  if(logFile){fprintf(logFile,"movie_create hwnd=%p style=%08lx\n",h,(unsigned long)style);fflush(logFile);}return h;}

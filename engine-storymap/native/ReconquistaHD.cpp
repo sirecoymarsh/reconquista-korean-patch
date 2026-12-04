@@ -32,20 +32,35 @@
 struct Bitmap {int w,h,pitch,keep,format,unknown; Bitmap* mask; BITMAPINFO* info; RGBQUAD* palette; unsigned char* pixels; HBITMAP handle; void* prev; void* next;};
 static_assert(sizeof(Bitmap)==52,"engine bitmap ABI");
 struct Box {int x,y,w,h;};
-// blank: the 4x pixels (and the other-quality copy) are not filled yet; the caller overwrites all of them next.
-// job: a worker is decoding its 4x art (LoadHD); Join waits for it before anything else touches the shadow.
-struct DecodeJob;
-struct Shadow {Bitmap b{},alternateBitmap{};Shadow*maskShadow=nullptr; BITMAPINFO info{}; std::vector<unsigned char> pixels,snapshot,alternate; uint64_t age=0,revision=0;Box dirty{};bool blank=false;DecodeJob*job=nullptr;};
-static std::unordered_map<Bitmap*,std::unique_ptr<Shadow>> shadows;
-static std::unordered_set<uint32_t> missing;
-struct AssetTag {std::string name;uint64_t hash;bool hd=false;}; static std::unordered_map<Bitmap*,AssetTag> assets;   // hd: its shadow got the 4x art
+struct View {int x,y,w,h;};
+static View Viewport(HWND hwnd);
+static bool AutoOn();
+static int autoRate=1;
+static const int SIGN_X=637,SIGN_Y=440,SIGN_W=106,SIGN_H=16;
 // RECON_OFF=a,b,... turns single stutter fixes off, for side-by-side timing in one build: crc (fingerprint), pool (buffer
 // reuse), trash (background frees), blank (no upscale before an overwrite), reuse (same picture handed back), par (row
 // bands for upscales and copies), async (background decode), defer (the screen batch); alt (timing only: no other-quality
-// copies at all, so the CG/menu quality switch does nothing), ahead (reading pictures ahead), cover (skipping screen draws a later Copy covers).
-enum {OFF_CRC=1,OFF_POOL=2,OFF_TRASH=4,OFF_BLANK=8,OFF_REUSE=16,OFF_PAR=32,OFF_ASYNC=64,OFF_DEFER=128,OFF_ALT=256,OFF_AHEAD=512,OFF_COVER=1024,OFF_SPARSE=2048};
-static bool Off(unsigned f){static const unsigned mask=[]{wchar_t v[256]{};unsigned m=0;if(GetEnvironmentVariableW(L"RECON_OFF",v,256)){const wchar_t*names[]={L"crc",L"pool",L"trash",L"blank",L"reuse",L"par",L"async",L"defer",L"alt",L"ahead",L"cover",L"sparse"};
-  for(unsigned i=0;i<12;i++)if(wcsstr(v,names[i]))m|=1u<<i;}return m;}();return (mask&f)!=0;}
+// copies at all, so the CG/menu quality switch does nothing), ahead (reading pictures ahead), cover (skipping screen draws
+// a later Copy covers), sparse (sparse masks), gpu (GPU D3D11 compositor/presenter).
+enum {OFF_CRC=1,OFF_POOL=2,OFF_TRASH=4,OFF_BLANK=8,OFF_REUSE=16,OFF_PAR=32,OFF_ASYNC=64,OFF_DEFER=128,OFF_ALT=256,OFF_AHEAD=512,OFF_COVER=1024,OFF_SPARSE=2048,OFF_GPU=4096};
+static bool Off(unsigned f){static const unsigned mask=[]{wchar_t v[256]{};unsigned m=0;if(GetEnvironmentVariableW(L"RECON_OFF",v,256)){const wchar_t*names[]={L"crc",L"pool",L"trash",L"blank",L"reuse",L"par",L"async",L"defer",L"alt",L"ahead",L"cover",L"sparse",L"gpu"};
+  for(unsigned i=0;i<13;i++)if(wcsstr(v,names[i]))m|=1u<<i;}return m;}();return (mask&f)!=0;}
+static FILE* logFile=nullptr;static LARGE_INTEGER freq{};
+static bool perf=false,probe=false,hitch=false;
+static double pNearest=0,pDecode=0,pCompose=0;
+static uint64_t hSpareHit=0,hSpareMiss=0,pfHits=0,pfUnused=0;static int pfAhead=0;
+static LONGLONG Now(){LARGE_INTEGER t;QueryPerformanceCounter(&t);return t.QuadPart;}
+static double Ms(LONGLONG t){return 1000.0*(Now()-t)/freq.QuadPart;}
+static void LogFlush(){if(logFile&&(probe||perf||hitch))fflush(logFile);}
+#include "gpu_engine.inc"
+// blank: the 4x pixels (and the other-quality copy) are not filled yet; the caller overwrites all of them next.
+// job: a worker is decoding its 4x art (LoadHD); Join waits for it before anything else touches the shadow.
+struct DecodeJob;
+struct Shadow {Bitmap b{},alternateBitmap{};Shadow*maskShadow=nullptr; BITMAPINFO info{}; std::vector<unsigned char> pixels,snapshot,alternate; GpuTex gMain,gAlt; bool hasAlt=false; uint64_t age=0,revision=0;Box dirty{};bool blank=false;DecodeJob*job=nullptr;};
+static bool HasAlt(const Shadow*s){return s&&(gpuOn?s->hasAlt:!s->alternate.empty());}
+static std::unordered_map<Bitmap*,std::unique_ptr<Shadow>> shadows;
+static std::unordered_set<uint32_t> missing;
+struct AssetTag {std::string name;uint64_t hash;bool hd=false;}; static std::unordered_map<Bitmap*,AssetTag> assets;   // hd: its shadow got the 4x art
 // The asset check's hash of the low-res pixels, compared only within a run. Byte-wise FNV-1a took 3.3 ms for an 800x600
 // RGB bitmap and a load ran it up to three times; CRC32C over 4-byte words in three lanes takes 0.1 ms (tools/membench).
 static uint64_t Fingerprint(Bitmap*b){static const bool crc=[]{int r[4];__cpuid(r,1);return ((r[2]>>20)&1)!=0;}();int span=b->w*(b->format?1:3);uint64_t tail=1469598103934665603ull;
@@ -58,28 +73,25 @@ static uint64_t Fingerprint(Bitmap*b){static const bool crc=[]{int r[4];__cpuid(
 static bool hdPack=false;   // the 4K pictures are installed (the release's 고화질 묶음: hires or hires-jxl beside the DLL)
 static bool cg4k=true,cgDesired=true,cgPending=false,cgApplyFailed=false;static unsigned cgRetries=0;static ULONGLONG cgRetryAt=0;static void QualityStatus();static int decoding=0;static uint64_t revisionClock=0;
 static bool IsCG(uint32_t key){return std::binary_search(std::begin(cgKeys),std::end(cgKeys),key)||std::binary_search(std::begin(uiKeys),std::end(uiKeys),key);}
-static bool perf=false;
 static void Dirty(Shadow*s,Box r){if(!s||r.w<=0||r.h<=0)return;s->revision=++revisionClock;
  if(s->dirty.w<=0||s->dirty.h<=0)s->dirty=r;else{int x=std::min(s->dirty.x,r.x),y=std::min(s->dirty.y,r.y);s->dirty={x,y,std::max(s->dirty.x+s->dirty.w,r.x+r.w)-x,std::max(s->dirty.y+s->dirty.h,r.y+r.h)-y};}}
-static bool LoadHD(Bitmap*,const char*,uint64_t);static void Join(Shadow*);static void JoinAll();static void ApplyCG();static void SettleFor(Shadow*);static void SettleAll();static bool Defer(char,Bitmap*,Bitmap*,Shadow*,Shadow*,const Box&,const Box&,int);static void FinishFrame();   // defer.inc
-static bool screenDrawn=false;   // something was drawn onto the screen page since the last present (copy and mask in Defer, alpha, transform)
+static bool LoadHD(Bitmap*,const char*,uint64_t);static void Join(Shadow*);static void JoinAll();static void ApplyCG();static void SettleFor(Shadow*);static void SettleAll();static bool Defer(char,Bitmap*,Bitmap*,Shadow*,Shadow*,const Box&,const Box&,int);static void FinishFrame();static void DeferInit();static void PrefetchStartupUI();static bool IsChronicleArt(Bitmap*);static void CoveredNoteBox(const Box&);   // defer.inc / prefetch.inc
+static bool screenDrawn=false,chronicleSeen=false;   // something was drawn onto the screen page since the last present (copy and mask in Defer, alpha, transform)
 static bool lastFrameDrew=false;
-static int flowWarmStage=0;static ULONGLONG flowArriveTick=0;static uint64_t tick=0,used=0; static int nesting=0; static FILE* logFile=nullptr;
+static int flowWarmStage=0;static ULONGLONG flowArriveTick=0;static uint64_t tick=0,used=0; static int nesting=0;
 static wchar_t root[MAX_PATH]; static IWICImagingFactory* wic=nullptr;
-static bool probe=false,probeNative=false;static bool inputProbe=false;static bool configProbe=false;static HWND reviewButton=nullptr;static HFONT reviewFont=nullptr;static int reviewFontPixels=0;static const UINT REVIEW_BUTTON_ID=0x7e42;static bool reviewProbe=false;static bool reviewEnabled=false;static HMENU reviewMenu=nullptr;static const UINT REVIEW_ID=0x7e41;static bool forceStartupFullscreen=false,titleReady=false;static unsigned probeShots=0;static ULONGLONG probeTime=0;static bool initialized=false; static HWND game=nullptr; static HMENU oldMenu=nullptr; static LONG oldStyle=0; static RECT oldRect{}; static bool fullscreen=false;static bool displayConfigured=false;static RECT desired{};static HMONITOR probeMonitor=nullptr;
-static uint64_t frames=0,loads=0,blits=0,fallbackPixels=0; static LARGE_INTEGER freq{};
+static bool probeNative=false;static bool inputProbe=false;static bool configProbe=false;static HWND reviewButton=nullptr;static HFONT reviewFont=nullptr;static int reviewFontPixels=0;static const UINT REVIEW_BUTTON_ID=0x7e42;static bool reviewProbe=false;static bool reviewEnabled=false;static HMENU reviewMenu=nullptr;static const UINT REVIEW_ID=0x7e41;static bool forceStartupFullscreen=false,titleReady=false;static unsigned probeShots=0;static ULONGLONG probeTime=0;static bool initialized=false; static HWND game=nullptr; static HMENU oldMenu=nullptr; static LONG oldStyle=0; static RECT oldRect{}; static bool fullscreen=false;static bool displayConfigured=false;static RECT desired{};static HMONITOR probeMonitor=nullptr;
+static uint64_t frames=0,loads=0,blits=0,fallbackPixels=0;
 static std::unordered_map<const void*,uint64_t> perfMoved;   // perf: 1x pixels synced into each bitmap's 4x (defer.inc's layer dump)
-static bool parity=false;static double pNearest=0,pDecode=0,pCompose=0;static unsigned pPresent=0,pMode=0;   // RECON_PERF=1 also byte-checks the fast paths against the old ones (slow); =2 only times
-static bool hitch=false;static uint64_t hShadows=0;static int traceFrames=0;   // stutter profiler (hitch.inc, RECON_HITCH=1); traceFrames: trace the frames after one with many alpha blits
+static bool parity=false;static unsigned pPresent=0,pMode=0;   // RECON_PERF=1 also byte-checks the fast paths against the old ones (slow); =2 only times
+static uint64_t hShadows=0;static int traceFrames=0;   // stutter profiler (hitch.inc, RECON_HITCH=1); traceFrames: trace the frames after one with many alpha blits
 // RECON_HITCH_TRACE=1 (with the profiler): every blit and shadow made or dropped goes into this frame's buffer, and hitch.inc
 // writes the buffer out only for a frame that turned out long and busy.
 static bool traceRecord=false;static std::string traceBuffer;static unsigned traceLines=0;
 static void TraceNote(const char*line){if(traceRecord){if(traceLines<1500){traceBuffer+=line;traceLines++;}}else if(logFile)fputs(line,logFile);}
-static LONGLONG Now(){LARGE_INTEGER t;QueryPerformanceCounter(&t);return t.QuadPart;}
-static double Ms(LONGLONG t){return 1000.0*(Now()-t)/freq.QuadPart;}
 // hitch.inc: the layer's work outside its decode/sync/compose timers (alternate copies, frees, engine load and blit time
 // inside the hooks, shadow pairing, snapshots), so the profiler can split a long frame further.
-static double hAltMs=0,hFreeMs=0,hLoadMs=0,hEngLoadMs=0,hHookMs=0,hEngBlitMs=0,hPairMs=0,hSnapMs=0;static uint64_t hAltMade=0,hAltDropped=0,hSpareHit=0,hSpareMiss=0,hLoadReuse=0;
+static double hAltMs=0,hFreeMs=0,hLoadMs=0,hEngLoadMs=0,hHookMs=0,hEngBlitMs=0,hPairMs=0,hSnapMs=0;static uint64_t hAltMade=0,hAltDropped=0,hLoadReuse=0;
 static double hDecodeDone=0,hNearestDone=0,hComposeDone=0;   // what the perf timers held when Present zeroed them (they are per present)
 struct HitchTime {double&total;LONGLONG start;HitchTime(double&t):total(t),start(hitch?Now():0){}~HitchTime(){if(hitch)total+=Ms(start);}};
 struct Timing {double& total;LONGLONG start;Timing(double&t):total(t),start(Now()){}~Timing(){if(perf)total+=Ms(start);}};
@@ -94,7 +106,8 @@ static void Init(){if(initialized)return;initialized=true;CrashlogInstall();perf
  wchar_t reviewPath[MAX_PATH];swprintf_s(reviewPath,L"%s\\review-unlock.enabled",root);reviewEnabled=GetFileAttributesW(reviewPath)!=INVALID_FILE_ATTRIBUTES;
  swprintf_s(path,L"%s\\cg-quality.ini",root);cg4k=GetPrivateProfileIntW(L"graphics",L"cg_4k",1,path)!=0;cgDesired=cg4k;
  for(auto dir:{L"hires-jxl",L"hires"}){swprintf_s(path,L"%s\\%s\\*",root,dir);WIN32_FIND_DATAW fd{};HANDLE h=FindFirstFileW(path,&fd);if(h==INVALID_HANDLE_VALUE)continue;do{if(!(fd.dwFileAttributes&FILE_ATTRIBUTE_DIRECTORY)){hdPack=true;break;}}while(FindNextFileW(h,&fd));FindClose(h);if(hdPack)break;}
- if(logFile){fprintf(logFile,"Reconquista HD v1 logical=800x600 backing=3200x2400 dpi_aware=%d\n",IsProcessDPIAware());fflush(logFile);}}
+ GpuInit();DeferInit();PrefetchStartupUI();
+ if(logFile){fprintf(logFile,"Reconquista HD v1-turbo logical=800x600 backing=3200x2400 dpi_aware=%d gpu=%d\n",IsProcessDPIAware(),int(gpuOn));fflush(logFile);}}
 static Box Clip(Bitmap* b,Box r){int ex=std::min(b->w,r.x+std::max(0,r.w)),ey=std::min(b->h,r.y+std::max(0,r.h));r.x=std::max(0,r.x);r.y=std::max(0,r.y);r.w=std::max(0,ex-r.x);r.h=std::max(0,ey-r.y);return r;}
 static bool Valid(Bitmap* b){return b&&b->pixels&&b->w>0&&b->h>0&&b->w<=8192&&b->h<=8192&&b->pitch>0&&uint64_t(b->w)*b->h<16000000;}
 static void Snapshot(Shadow* s,Bitmap* b,Box box){box=Clip(b,box);int ch=b->format?1:3;for(int y=box.y;y<box.y+box.h;y++)memcpy(s->snapshot.data()+y*b->pitch+box.x*ch,b->pixels+y*b->pitch+box.x*ch,box.w*ch);Dirty(s,box);}
@@ -125,6 +138,44 @@ static void NearestRows(Shadow*s,Bitmap*b,Box box,int ch,bool changedOnly,int ya
 struct NearestJob {Shadow*s;Bitmap*b;Box box;int ch;bool changedOnly;int ya,bands;NearestBox part[32];};
 static void NearestBand(void*p,int k){auto&j=*(NearestJob*)p;int rows=j.box.y+j.box.h-j.ya;NearestRows(j.s,j.b,j.box,j.ch,j.changedOnly,j.ya+MulDiv(rows,k,j.bands),j.ya+MulDiv(rows,k+1,j.bands),j.part[k]);}
 static void Nearest(Shadow* s,Bitmap* b,Box box,bool changedOnly){Timing timer(pNearest);box=Clip(b,box);int ch=b->format?1:3;
+ if(gpuOn){
+  if(box.w<=0||box.h<=0)return;
+  if(!changedOnly){
+   if(!GpuEnsureWritable(s->gMain,s->b.w,s->b.h,b->format,!s->blank&&(box.w<b->w||box.h<b->h)))return;
+   GpuUpscale1xRect(s->gMain,b,box);
+   if(s->hasAlt&&GpuEnsureWritable(s->gAlt,s->b.w,s->b.h,b->format,!s->blank&&(box.w<b->w||box.h<b->h)))GpuUpscale1xRect(s->gAlt,b,box);
+   for(int y=box.y;y<box.y+box.h;y++)memcpy(s->snapshot.data()+size_t(y)*b->pitch+size_t(box.x)*ch,b->pixels+size_t(y)*b->pitch+size_t(box.x)*ch,size_t(box.w)*ch);
+   Dirty(s,box);return;
+  }
+  int ya=box.y,yend=box.y+box.h;
+  while(ya<yend&&!memcmp(b->pixels+size_t(ya)*b->pitch+size_t(box.x)*ch,s->snapshot.data()+size_t(ya)*b->pitch+size_t(box.x)*ch,size_t(box.w)*ch))ya++;
+  if(ya>=yend)return;
+  std::vector<Box> runs;runs.reserve(64);
+  int x0=INT_MAX,x1=INT_MIN,y0=ya,y1=ya;uint64_t moved=0;
+  for(int y=ya;y<yend;y++){
+   auto row=b->pixels+size_t(y)*b->pitch+size_t(box.x)*ch;
+   auto prev=s->snapshot.data()+size_t(y)*b->pitch+size_t(box.x)*ch;
+   if(!memcmp(row,prev,size_t(box.w)*ch))continue;
+   for(int x=box.x,end=box.x+box.w;x<end;){
+    auto p=row+size_t(x-box.x)*ch;auto q=prev+size_t(x-box.x)*ch;
+    if(!memcmp(p,q,ch)){x++;continue;}
+    int n=1;while(x+n<end&&memcmp(p+size_t(n)*ch,q+size_t(n)*ch,ch))n++;
+    memcpy(q,p,size_t(n)*ch);
+    x0=std::min(x0,x);x1=std::max(x1,x+n);y1=y+1;moved+=uint64_t(n);
+    if(!runs.empty()&&runs.back().x==x&&runs.back().w==n&&runs.back().y+runs.back().h==y)runs.back().h++;
+    else runs.push_back({x,y,n,1});
+    x+=n;
+   }
+  }
+  if(!runs.empty()){
+   if(GpuEnsureWritable(s->gMain,s->b.w,s->b.h,b->format,!s->blank)){
+    GpuTex* altPtr=nullptr;if(s->hasAlt&&GpuEnsureWritable(s->gAlt,s->b.w,s->b.h,b->format,!s->blank))altPtr=&s->gAlt;
+    GpuUpscale1xRuns(s->gMain,altPtr,b,runs,{x0,y0,x1-x0,y1-y0});
+   }
+   fallbackPixels+=moved;if(perf&&moved)perfMoved[b]+=moved;Dirty(s,{x0,y0,x1-x0,y1-y0});
+  }
+  return;
+ }
  std::vector<unsigned char> rp,ra,rs;bool check=parity&&logFile&&nearestParity<30&&box.w*box.h>=20000;
  if(check){SettleFor(s);rp=s->pixels;ra=s->alternate;rs=s->snapshot;NearestPixelwise(rp,ra,rs,s->b.pitch,b,box,changedOnly);}
  int ya=box.y,yend=box.y+box.h;   // nothing is written above the first changed row; queued 4x blits on s go before it
@@ -157,22 +208,50 @@ static void ParallelCopy(unsigned char*d,const unsigned char*s,size_t n){if(n<(4
 static void Recycle(std::vector<unsigned char>&v){if(v.empty())return;if(!Off(OFF_POOL)&&v.size()>=(1u<<20)&&spareBytes+v.size()<=(192ull<<20)){spareBytes+=v.size();spare.emplace_back();spare.back().swap(v);}else Discard(v);}
 // v (empty) becomes an n-byte buffer whose old contents are left as they are: the caller overwrites all of it.
 static void Reuse(std::vector<unsigned char>&v,size_t n){for(size_t i=spare.size();i-->0;)if(spare[i].size()==n){spareBytes-=n;v.swap(spare[i]);spare.erase(spare.begin()+i);hSpareHit++;return;}hSpareMiss++;v.resize(n);}
-static void ForgetShadow(Bitmap*b){auto it=shadows.find(b);if(it==shadows.end())return;auto*victim=it->second.get();if(victim->job)Join(victim);SettleFor(victim);if(hitch&&logFile){char note[128];sprintf_s(note,"shadow_gone %p %dx%d fmt=%d alt=%d\n",(void*)b,b->w,b->h,b->format,!victim->alternate.empty());TraceNote(note);}for(auto&v:shadows)if(v.second->maskShadow==victim){v.second->maskShadow=nullptr;v.second->b.mask=nullptr;v.second->alternateBitmap.mask=nullptr;}used-=victim->pixels.size()+victim->snapshot.size()+victim->alternate.size();Recycle(victim->pixels);Recycle(victim->alternate);shadows.erase(it);}
+static void CancelDecode(DecodeJob*j);
+static void ForgetShadow(Bitmap*b){auto it=shadows.find(b);if(it==shadows.end())return;auto*victim=it->second.get();if(victim->job){if(gpuOn){CancelDecode(victim->job);victim->job=nullptr;}else Join(victim);}SettleFor(victim);if(hitch&&logFile){char note[128];sprintf_s(note,"shadow_gone %p %dx%d fmt=%d alt=%d\n",(void*)b,b->w,b->h,b->format,int(HasAlt(victim)));TraceNote(note);}for(auto&v:shadows)if(v.second->maskShadow==victim){v.second->maskShadow=nullptr;v.second->b.mask=nullptr;v.second->alternateBitmap.mask=nullptr;}if(gpuOn){if(!gpuBatch.empty())GpuFlush();GpuRecycleTex(victim->gMain);GpuRecycleTex(victim->gAlt);}used-=victim->pixels.size()+victim->snapshot.size()+victim->alternate.size();Recycle(victim->pixels);Recycle(victim->alternate);shadows.erase(it);}
 // blank: the caller overwrites every 4x pixel next (a whole-picture decode, a Copy over all of a new bitmap), so the
 // low-res picture is not upscaled first; only the snapshot is taken.
-static Shadow* Get(Bitmap* b,Box box,bool create,bool useMask=false,bool blank=false){if(flowWarmStage==2)return nullptr;if(blank&&Off(OFF_BLANK))blank=false;if(!Valid(b))return nullptr;auto it=shadows.find(b);if(it!=shadows.end()){auto*s=it->second.get();if(s->job)Join(s);if(s->b.w!=b->w*4||s->b.h!=b->h*4||s->b.format!=b->format||s->snapshot.size()!=size_t(b->pitch)*b->h){if(logFile){fprintf(logFile,"shadow_recreated new=%d,%d,%d\n",b->w,b->h,b->format);fflush(logFile);}ForgetShadow(b);it=shadows.end();}}Shadow* s=nullptr;bool created=false;
- if(it==shadows.end()){if(!create)return nullptr;size_t pitch=((b->w*4*(b->format?1:3)+3)&~3);size_t n=pitch*b->h*4;if(n>512ull*1024*1024||used+n+size_t(b->pitch)*b->h>1400ull*1024*1024){if(logFile){fprintf(logFile,"shadow_limit used=%llu needed=%llu count=%u\n",used,uint64_t(n),unsigned(shadows.size()));fflush(logFile);}return nullptr;}
- auto u=std::make_unique<Shadow>();s=u.get();s->b=*b;s->b.w*=4;s->b.h*=4;s->b.pitch=int(pitch);uint64_t hit0=hSpareHit;Reuse(s->pixels,n);s->snapshot.resize(size_t(b->pitch)*b->h);
- if(hitch&&logFile){auto tag=assets.find(b);char note[384];sprintf_s(note,"shadow_new %p %dx%d fmt=%d blank=%d reused=%d name=%.200s\n",(void*)b,b->w,b->h,b->format,blank,hSpareHit!=hit0,tag!=assets.end()?tag->second.name.c_str():"");TraceNote(note);}s->b.pixels=s->pixels.data();s->b.handle=nullptr;s->b.prev=s->b.next=nullptr;
- s->info.bmiHeader={sizeof(BITMAPINFOHEADER),s->b.w,-s->b.h,1,WORD(b->format?8:24),BI_RGB,DWORD(n),0,0,0,0};s->b.info=&s->info;if(blank){memcpy(s->snapshot.data(),b->pixels,s->snapshot.size());s->blank=true;Dirty(s,{0,0,b->w,b->h});}else Nearest(s,b,{0,0,b->w,b->h},false);shadows[b]=std::move(u);used+=n+s->snapshot.size();created=true;hShadows++;
+static Shadow* Get(Bitmap* b,Box box,bool create,bool useMask=false,bool blank=false){if(flowWarmStage==2)return nullptr;if(blank&&Off(OFF_BLANK))blank=false;if(!Valid(b))return nullptr;auto it=shadows.find(b);if(it!=shadows.end()){auto*s=it->second.get();if(s->job)Join(s);if(s->b.w!=b->w*4||s->b.h!=b->h*4||s->b.format!=b->format||s->snapshot.size()!=size_t(b->pitch)*b->h){if(logFile){fprintf(logFile,"shadow_recreated new=%d,%d,%d\n",b->w,b->h,b->format);LogFlush();}ForgetShadow(b);it=shadows.end();}}Shadow* s=nullptr;bool created=false;
+ if(it==shadows.end()){if(!create)return nullptr;size_t pitch=((b->w*4*(b->format?1:3)+3)&~3);size_t n=pitch*b->h*4;
+  if(!gpuOn&&(n>512ull*1024*1024||used+n+size_t(b->pitch)*b->h>1400ull*1024*1024)){if(logFile){fprintf(logFile,"shadow_limit used=%llu needed=%llu count=%u\n",used,uint64_t(n),unsigned(shadows.size()));fflush(logFile);}return nullptr;}
+  auto u=std::make_unique<Shadow>();s=u.get();s->b=*b;s->b.w*=4;s->b.h*=4;s->b.pitch=int(pitch);uint64_t hit0=hSpareHit;
+  s->snapshot.resize(size_t(b->pitch)*b->h);
+  if(gpuOn){
+   s->b.pixels=nullptr;s->b.handle=nullptr;s->b.prev=s->b.next=nullptr;
+   s->info.bmiHeader={sizeof(BITMAPINFOHEADER),s->b.w,-s->b.h,1,WORD(b->format?8:24),BI_RGB,DWORD(n),0,0,0,0};s->b.info=&s->info;
+   if(blank){memcpy(s->snapshot.data(),b->pixels,s->snapshot.size());s->blank=true;Dirty(s,{0,0,b->w,b->h});}
+   else{s->gMain=GpuAllocRT(s->b.w,s->b.h,b->format?DXGI_FORMAT_R8_UNORM:DXGI_FORMAT_B8G8R8A8_UNORM);if(!s->gMain.Valid())return nullptr;Nearest(s,b,{0,0,b->w,b->h},false);}
+   used+=s->snapshot.size();
+  }else{
+   Reuse(s->pixels,n);s->b.pixels=s->pixels.data();s->b.handle=nullptr;s->b.prev=s->b.next=nullptr;
+   s->info.bmiHeader={sizeof(BITMAPINFOHEADER),s->b.w,-s->b.h,1,WORD(b->format?8:24),BI_RGB,DWORD(n),0,0,0,0};s->b.info=&s->info;
+   if(blank){memcpy(s->snapshot.data(),b->pixels,s->snapshot.size());s->blank=true;Dirty(s,{0,0,b->w,b->h});}else Nearest(s,b,{0,0,b->w,b->h},false);
+   used+=n+s->snapshot.size();
+  }
+  if(hitch&&logFile){auto tag=assets.find(b);char note[384];sprintf_s(note,"shadow_new %p %dx%d fmt=%d blank=%d reused=%d name=%.200s\n",(void*)b,b->w,b->h,b->format,blank,hSpareHit!=hit0,tag!=assets.end()?tag->second.name.c_str():"");TraceNote(note);}
+  shadows[b]=std::move(u);created=true;hShadows++;
  }else{s=it->second.get();if(s->b.w!=b->w*4||s->b.h!=b->h*4||s->b.format!=b->format||s->snapshot.size()!=size_t(b->pitch)*b->h){if(logFile){fprintf(logFile,"shadow_mismatch old=%d,%d,%d new=%d,%d,%d ptr=%p\n",s->b.w,s->b.h,s->b.format,b->w*4,b->h*4,b->format,b);fflush(logFile);}return nullptr;}if(blank){SettleFor(s);memcpy(s->snapshot.data(),b->pixels,s->snapshot.size());s->blank=true;Dirty(s,{0,0,b->w,b->h});}else Nearest(s,b,box,true);}
  // The engine attaches a fresh matte after its named-image loader returns.
  // Cached RGB records may still contain the previous matte during decoding.
  if(created&&!decoding){auto tag=assets.find(b);uint64_t fp=0;if(tag!=assets.end()&&(fp=Fingerprint(b))==tag->second.hash){std::string name=tag->second.name;LoadHD(b,name.c_str(),fp);if(s->job)Join(s);}}   // the caller draws with it now
  s->age=++tick;s->b.palette=b->palette;s->b.mask=nullptr;s->maskShadow=nullptr;if(!decoding&&useMask&&b->mask&&b->mask!=b){auto m=Get(b->mask,box,true);if(m){s->b.mask=&m->b;s->maskShadow=m;}else return nullptr;}return s;}
 static uint32_t Key(const char* name){wchar_t w[512];char raw[1024];if(!MultiByteToWideChar(932,0,name,-1,w,512))return 0;wchar_t* p=w;for(wchar_t* t=w;*t;t++)if(*t==L'\\'||*t==L'/')p=t+1;for(wchar_t* t=p;*t;t++)*t=(wchar_t)towlower(*t);if(!wcschr(p,L'.'))wcscat_s(w,512,L".rct");int n=WideCharToMultiByte(932,0,p,-1,raw,1024,nullptr,nullptr);if(n<=0)return 0;uint32_t crc=~0u;for(int i=0;i<n-1;i++){crc^=(unsigned char)raw[i];for(int k=0;k<8;k++)crc=(crc>>1)^(0xedb88320u&-(int)(crc&1));}uint32_t key=~crc;for(auto&a:uiAliases)if(key==a[0])return a[1];return key;}
-static void EnsureAlternate(Shadow*s){if(s->alternate.empty()){HitchTime ht(hAltMs);hAltMade++;SettleFor(s);if(used+s->pixels.size()>1400ull*1024*1024)throw std::bad_alloc();Reuse(s->alternate,s->pixels.size());if(!s->blank)ParallelCopy(s->alternate.data(),s->pixels.data(),s->pixels.size());used+=s->alternate.size();}if(s->maskShadow)EnsureAlternate(s->maskShadow);}
-static void DropAlternate(Shadow*s){HitchTime ht(hAltMs);hAltDropped++;SettleFor(s);used-=s->alternate.size();Recycle(s->alternate);}
+static void EnsureAlternate(Shadow*s){
+ if(gpuOn){
+  if(!s->hasAlt){
+   HitchTime ht(hAltMs);hAltMade++;
+   if(!s->blank&&s->gMain.Valid()){
+    if(s->gMain.shared)s->gAlt=s->gMain;
+    else{s->gAlt=GpuCloneToRT(s->gMain);if(!s->gAlt.Valid())throw std::bad_alloc();}
+   }
+   s->hasAlt=true;
+  }
+  if(s->maskShadow)EnsureAlternate(s->maskShadow);
+  return;
+ }
+ if(s->alternate.empty()){HitchTime ht(hAltMs);hAltMade++;SettleFor(s);if(used+s->pixels.size()>1400ull*1024*1024)throw std::bad_alloc();Reuse(s->alternate,s->pixels.size());if(!s->blank)ParallelCopy(s->alternate.data(),s->pixels.data(),s->pixels.size());used+=s->alternate.size();}if(s->maskShadow)EnsureAlternate(s->maskShadow);}
+static void DropAlternate(Shadow*s){HitchTime ht(hAltMs);hAltDropped++;if(gpuOn){if(s->hasAlt){if(!gpuBatch.empty())GpuFlush();GpuRecycleTex(s->gAlt);s->hasAlt=false;}return;}SettleFor(s);used-=s->alternate.size();Recycle(s->alternate);}
 // A shadow taken blank whose overwrite did not happen (a failed decode, no memory for the other-quality copy) gets the
 // low-res picture upscaled after all.
 static bool Fits(const Shadow*s,const Bitmap*b){return s->b.w==b->w*4&&s->b.h==b->h*4&&s->b.format==b->format;}   // 11-21: the engine can reuse a bitmap at another size while its decode is still out
@@ -191,7 +270,7 @@ static void HitchMemory();   // hitch.inc: the 32-bit address space next to the 
 // reloaded one background five times) and each PNG decode took 5-54 ms; the file never changes during a run, so the bytes
 // are the decoder's own. The least recently used entry goes first past 256 MB.
 struct Decoded {int w=0,h=0,format=0;std::vector<unsigned char> pixels;uint64_t used=0;bool ahead=false;};   // ahead: read ahead (prefetch.inc), not asked for yet
-static std::unordered_map<uint32_t,Decoded> decodedArt;static size_t decodedBytes=0;static uint64_t decodedTick=0,pfHits=0,pfUnused=0;static int pfAhead=0;   // pfAhead: read ahead, not asked for yet
+static std::unordered_map<uint32_t,Decoded> decodedArt;static size_t decodedBytes=0;static uint64_t decodedTick=0;
 static const Decoded* CachedArt(uint32_t key,int w,int h,int format){auto it=decodedArt.find(key);if(it==decodedArt.end()||it->second.w!=w||it->second.h!=h||it->second.format!=format)return nullptr;if(it->second.ahead){it->second.ahead=false;pfHits++;pfAhead--;}it->second.used=++decodedTick;return &it->second;}
 static bool CacheRoom(uint32_t key,size_t n){const size_t limit=256ull<<20;if(n>limit/4)return false;
  if(auto old=decodedArt.find(key);old!=decodedArt.end()){decodedBytes-=old->second.pixels.size();pfUnused+=old->second.ahead;pfAhead-=old->second.ahead;Recycle(old->second.pixels);decodedArt.erase(old);}
@@ -204,27 +283,101 @@ static void KeepAhead(uint32_t key,int w,int h,int format,std::vector<unsigned c
  try{Decoded e;e.w=w;e.h=h;e.format=format;e.pixels.swap(px);e.used=++decodedTick;e.ahead=true;size_t n=e.pixels.size();decodedArt.emplace(key,std::move(e));decodedBytes+=n;pfAhead++;}catch(const std::bad_alloc&){}}
 static void HitchMemory(){if(!logFile)return;PROCESS_MEMORY_COUNTERS_EX pm{};pm.cb=sizeof(pm);K32GetProcessMemoryInfo(GetCurrentProcess(),(PROCESS_MEMORY_COUNTERS*)&pm,sizeof(pm));size_t largest=0,freeTotal=0;MEMORY_BASIC_INFORMATION mi{};
  for(uintptr_t a=0x10000;VirtualQuery((void*)a,&mi,sizeof(mi))==sizeof(mi);){if(mi.State==MEM_FREE){freeTotal+=mi.RegionSize;largest=std::max(largest,size_t(mi.RegionSize));}uintptr_t next=uintptr_t(mi.BaseAddress)+mi.RegionSize;if(next<=a)break;a=next;}
- fprintf(logFile,"hitch_memory private_mb=%u free_mb=%u largest_free_mb=%u shadows_mb=%u spare_mb=%u decoded_mb=%u\n",unsigned(pm.PrivateUsage>>20),unsigned(freeTotal>>20),unsigned(largest>>20),unsigned(used>>20),unsigned(spareBytes>>20),unsigned(decodedBytes>>20));}
+ fprintf(logFile,"hitch_memory private_mb=%u free_mb=%u largest_free_mb=%u shadows_mb=%u spare_mb=%u decoded_mb=%u gpu_mb=%u\n",unsigned(pm.PrivateUsage>>20),unsigned(freeTotal>>20),unsigned(largest>>20),unsigned(used>>20),unsigned(spareBytes>>20),unsigned(decodedBytes>>20),unsigned(gpuArtBytes>>20));}
 #include "prefetch.inc"
-// ------------------------------------------------------------------------------------------------ decoding off the game thread
-// A load used to decode its 4x art on the spot (PNG 6-27 ms, JPEG XL 20-50 ms for 3200x2400) and a scene change loads
-// several pictures in one frame (seven in 150 ms, hitch-read-loadfix). Now the shadow is taken blank, one of four workers
-// decodes into it, and whoever needs the shadow next (a blit, a sync, a free, the quality switch) waits for it in Join, so
-// the pictures of one frame decode side by side while the engine carries on. JPEG XL pictures take turns on the shared
-// 16-thread runner; PNGs (single-threaded WIC) decode in parallel. The low-res fill of a CG's other quality and the copy
-// for the decode cache are done in Join, on the band workers.
-// patch: a standing picture's expression (hires-sprites.txt): its base's 4x (decoded here unless baseReady, then kept for the
-// decode cache in basePixels) with the 4x of the changed box (hires-patch\<key>) laid over it
-struct DecodeJob {Shadow*s=nullptr;Bitmap*b=nullptr;uint32_t key=0;int w=0,h=0,format=0,pitch=0;bool selectable=false,jxl=false,png=false,jxlFailed=false;
+// ------------------------------------------------------------------------------------------------ decoding off the game thread (Turbo Parallel GPU Workers)
+static bool AuthoredGlyphMask(uint32_t key){switch(key){case 0xb97b5455u:case 0xe07abd81u:case 0xfedb2e85u:case 0x66eecf2fu:case 0xc3bb0735u:case 0xadb21c8au:case 0x719bdb25u:case 0xb0b72c32u:case 0x4cfbf295u:case 0x7bebff97u:case 0x0b5b8845u:case 0xfd7f8d39u:case 0x363ba1f5u:case 0x36235e9cu:case 0xb46b3624u:case 0xc775ec49u:case 0xdff71c66u:case 0xc1be3669u:case 0xf2186fcbu:case 0x69de5283u:case 0x8eddee56u:case 0x22ce5072u:return true;default:return false;}}
+static void ClipMaskToBaseBuf(unsigned char*dst,int w4,int h4,int dstPitch,const unsigned char*m1,int w1,int h1,int p1,uint32_t key){
+ if(AuthoredGlyphMask(key)||!dst||!m1||w4!=w1*4||h4!=h1*4)return;
+ for(int y=0;y<h1;y++){const unsigned char*r1=m1+size_t(y)*p1;
+  for(int x=0;x<w1;x++){if(r1[x]!=255)continue;for(int k=0;k<4;k++)memset(dst+size_t(y*4+k)*dstPitch+size_t(x)*4,255,4);}}
+}
+static void ClipMaskToBase(Shadow*s,Bitmap*b,uint32_t key){if(!b->format||s->pixels.empty())return;ClipMaskToBaseBuf(s->pixels.data(),s->b.w,s->b.h,s->b.pitch,b->pixels,b->w,b->h,b->pitch,key);}
+
+struct DecodeJob {Shadow*s=nullptr;Bitmap*b=nullptr;uint32_t key=0;int w=0,h=0,format=0,pitch=0;bool selectable=false,jxl=false,png=false,jxlFailed=false,toGpu=false;
  wchar_t path[MAX_PATH]{},jpath[MAX_PATH]{};unsigned char*target=nullptr;size_t size=0;HRESULT hr=E_PENDING;const char*src="";double ms=0;LONGLONG submitted=0;HANDLE done=nullptr;
- bool patch=false,baseReady=false,ppng=false,pjxl=false;uint32_t baseKey=0;Box box{};wchar_t ppath[MAX_PATH]{},pjpath[MAX_PATH]{};std::vector<unsigned char> basePixels;};
-static std::mutex jxlMutex;static SRWLOCK decodeLock=SRWLOCK_INIT;static CONDITION_VARIABLE decodeWake=CONDITION_VARIABLE_INIT;static std::vector<DecodeJob*> decodeQueue;static int decodeWorkers=0;
-static void DecodeRun(DecodeJob&j){LONGLONG t=Now();HRESULT hr=E_FAIL;
- // background decodes run on below-normal threads (the 16-thread runner too), so they fill the gaps between the game's
- // frames instead of taking cores from the band workers; on the spot (RECON_OFF=async) it is the shared normal runner
+ bool patch=false,baseReady=false,ppng=false,pjxl=false;uint32_t baseKey=0;Box box{};wchar_t ppath[MAX_PATH]{},pjpath[MAX_PATH]{};std::vector<unsigned char> basePixels;
+ GpuTex gpuTex,gpuBase;std::vector<unsigned char> mask1x,patchBuf;int mask1xPitch=0;UINT patchPitch=0;DXGI_FORMAT patchFmt=DXGI_FORMAT_UNKNOWN;
+ std::atomic<bool> cancelled{false};};
+static SRWLOCK decodeLock=SRWLOCK_INIT;static CONDITION_VARIABLE decodeWake=CONDITION_VARIABLE_INIT;static std::vector<DecodeJob*> decodeQueue;static int decodeWorkers=0;
+
+static void CancelDecode(DecodeJob*j){
+ if(!j)return;
+ AcquireSRWLockExclusive(&decodeLock);
+ auto it=std::find(decodeQueue.begin(),decodeQueue.end(),j);
+ if(it!=decodeQueue.end()){
+  decodeQueue.erase(it);
+  ReleaseSRWLockExclusive(&decodeLock);
+  decodeActive.fetch_sub(1,std::memory_order_relaxed);
+  if(j->done)CloseHandle(j->done);
+  delete j;
+  return;
+ }
+ j->s=nullptr;j->b=nullptr;j->cancelled.store(true,std::memory_order_release);
+ ReleaseSRWLockExclusive(&decodeLock);
+}
+
+static void DecodeRun(DecodeJob&j,void*runner){LONGLONG t=Now();HRESULT hr=E_FAIL;
+ if(j.toGpu){
+  auto decodeGpu=[&](bool jx,bool png,const wchar_t*jp,const wchar_t*pp,int w,int h,std::vector<unsigned char>&buf,UINT&rowBytes,DXGI_FORMAT&outFmt,bool&failed)->HRESULT{
+   if(j.cancelled.load(std::memory_order_acquire))return E_ABORT;
+   HRESULT r=E_FAIL;int ch=j.format?1:4;rowBytes=UINT(size_t(w)*ch);
+   try{buf.resize(size_t(rowBytes)*size_t(h));}catch(const std::bad_alloc&){return E_OUTOFMEMORY;}
+   if(jx){
+    JxlArt art;
+    if(art.Open(jp,w,h,ch,runner?JxlThreadParallelRunner:nullptr,runner))r=art.FinishDirect(buf.data(),buf.size(),ch,0);
+    if(SUCCEEDED(r)){outFmt=j.format?DXGI_FORMAT_R8_UNORM:DXGI_FORMAT_R8G8B8A8_UNORM;j.src="jxl";}else failed=true;
+   }
+   if(FAILED(r)&&png){
+    PngArt art;r=art.Open(pp,UINT(w),UINT(h),j.format,true);
+    if(SUCCEEDED(r))r=art.CopyTo(buf.data(),int(rowBytes),buf.size());
+    if(SUCCEEDED(r)){outFmt=j.format?DXGI_FORMAT_R8_UNORM:DXGI_FORMAT_B8G8R8A8_UNORM;j.src="png";}
+   }
+   return r;
+  };
+  if(!j.patch){
+   std::vector<unsigned char> buf;UINT rowBytes=0;DXGI_FORMAT fmt=DXGI_FORMAT_UNKNOWN;
+   hr=decodeGpu(j.jxl,j.png,j.jpath,j.path,j.w,j.h,buf,rowBytes,fmt,j.jxlFailed);
+   if(SUCCEEDED(hr)&&!j.cancelled.load(std::memory_order_acquire)){
+    if(j.format&&!j.mask1x.empty())ClipMaskToBaseBuf(buf.data(),j.w,j.h,int(rowBytes),j.mask1x.data(),j.w/4,j.h/4,j.mask1xPitch,j.key);
+    j.gpuTex=GpuCreateImmutable(j.w,j.h,fmt,buf.data(),rowBytes);
+    if(!j.gpuTex.Valid())hr=E_FAIL;
+   }
+  }else{
+   int pw=j.box.w*4,ph=j.box.h*4;
+   std::vector<unsigned char> baseBuf;UINT basePitch=0;DXGI_FORMAT baseFmt=DXGI_FORMAT_UNKNOWN;
+   hr=S_OK;
+   if(!j.baseReady){
+    hr=decodeGpu(j.jxl,j.png,j.jpath,j.path,j.w,j.h,baseBuf,basePitch,baseFmt,j.jxlFailed);
+    if(SUCCEEDED(hr)&&!j.cancelled.load(std::memory_order_acquire))j.gpuBase=GpuCreateImmutable(j.w,j.h,baseFmt,baseBuf.data(),basePitch);
+   }
+   if(SUCCEEDED(hr)&&!j.cancelled.load(std::memory_order_acquire)){
+    std::vector<unsigned char> pbuf;UINT ppitch=0;DXGI_FORMAT pfmt=DXGI_FORMAT_UNKNOWN;bool pfail=false;
+    hr=decodeGpu(j.pjxl,j.ppng,j.pjpath,j.ppath,pw,ph,pbuf,ppitch,pfmt,pfail);
+    if(SUCCEEDED(hr)&&!j.cancelled.load(std::memory_order_acquire)){
+     j.src="patch";
+     if(!j.baseReady&&!baseBuf.empty()&&pfmt==baseFmt){
+      int x0=j.box.x*4,y0=j.box.y*4,c0=std::max(0,-x0),c1=std::min(pw,j.w-x0);
+      for(int r=0;r<ph;r++){int y=y0+r;if(y>=0&&y<j.h&&c1>c0)memcpy(baseBuf.data()+size_t(y)*basePitch+size_t(x0+c0)*4,pbuf.data()+size_t(r)*ppitch+size_t(c0)*4,size_t(c1-c0)*4);}
+      j.gpuTex=GpuCreateImmutable(j.w,j.h,baseFmt,baseBuf.data(),basePitch);
+      if(!j.gpuTex.Valid())hr=E_FAIL;
+     }else{
+      j.patchBuf=std::move(pbuf);j.patchPitch=ppitch;j.patchFmt=pfmt;
+     }
+    }
+   }
+  }
+  j.mask1x.clear();
+  j.hr=hr;j.ms=Ms(t);
+  AcquireSRWLockExclusive(&decodeLock);
+  bool dead=j.cancelled.load(std::memory_order_acquire);
+  if(!dead)SetEvent(j.done);
+  ReleaseSRWLockExclusive(&decodeLock);
+  if(dead){if(j.done)CloseHandle(j.done);delete &j;}
+  return;
+ }
  auto one=[&](bool jx,bool png,const wchar_t*jp,const wchar_t*pp,int w,int h,unsigned char*dst,int pitch,size_t size,bool&failed)->HRESULT{HRESULT r=E_FAIL;
-  if(jx){std::lock_guard<std::mutex> one(jxlMutex);static LowPool pool;static int ready=-1;bool low=!Off(OFF_ASYNC);if(low&&ready<0)ready=LowStart(pool,16,THREAD_PRIORITY_BELOW_NORMAL);
-   JxlArt art;if(art.Open(jp,w,h,j.format?1:3,low&&ready>0?LowRun:nullptr,low&&ready>0?&pool:nullptr))r=art.Finish(dst,pitch);if(FAILED(r))failed=true;else j.src="jxl";}
+  if(jx){JxlArt art;if(art.Open(jp,w,h,j.format?1:3,runner?JxlThreadParallelRunner:nullptr,runner))r=art.Finish(dst,pitch);if(FAILED(r))failed=true;else j.src="jxl";}
   if(FAILED(r)&&png){PngArt art;r=art.Open(pp,UINT(w),UINT(h),j.format);if(SUCCEEDED(r))r=art.CopyTo(dst,pitch,size);if(SUCCEEDED(r))j.src="png";}
   return r;};
  hr=j.patch&&j.baseReady?S_OK:one(j.jxl,j.png,j.jpath,j.path,j.w,j.h,j.target,j.pitch,j.size,j.jxlFailed);
@@ -234,80 +387,167 @@ static void DecodeRun(DecodeJob&j){LONGLONG t=Now();HRESULT hr=E_FAIL;
   if(SUCCEEDED(hr)){int x0=j.box.x*4,y0=j.box.y*4,c0=std::max(0,-x0),c1=std::min(pw,j.w-x0);
    for(int r=0;r<ph;r++){int y=y0+r;if(y>=0&&y<j.h&&c1>c0)memcpy(j.target+size_t(y)*j.pitch+size_t(x0+c0)*3,patch.data()+size_t(r)*pitch+size_t(c0)*3,size_t(c1-c0)*3);}j.src="patch";}}
  j.hr=hr;j.ms=Ms(t);SetEvent(j.done);}
-static DWORD WINAPI DecodeWorker(void*){SetThreadPriority(GetCurrentThread(),THREAD_PRIORITY_BELOW_NORMAL);CoInitializeEx(nullptr,COINIT_MULTITHREADED);
- for(;;){AcquireSRWLockExclusive(&decodeLock);while(decodeQueue.empty())SleepConditionVariableSRW(&decodeWake,&decodeLock,INFINITE,0);DecodeJob*j=decodeQueue.front();decodeQueue.erase(decodeQueue.begin());ReleaseSRWLockExclusive(&decodeLock);DecodeRun(*j);}}
+static DWORD WINAPI DecodeWorker(void*){SetThreadPriority(GetCurrentThread(),gpuOn?THREAD_PRIORITY_NORMAL:THREAD_PRIORITY_BELOW_NORMAL);CoInitializeEx(nullptr,COINIT_MULTITHREADED);
+ for(;;){AcquireSRWLockExclusive(&decodeLock);while(decodeQueue.empty())SleepConditionVariableSRW(&decodeWake,&decodeLock,INFINITE,0);DecodeJob*j=decodeQueue.front();decodeQueue.erase(decodeQueue.begin());ReleaseSRWLockExclusive(&decodeLock);DecodeRun(*j,nullptr);decodeActive.fetch_sub(1,std::memory_order_relaxed);}}
 static bool SubmitDecode(DecodeJob*j){if(!(j->done=CreateEventW(nullptr,TRUE,FALSE,nullptr)))return false;
  if(!decodeWorkers)for(int i=0;i<4;i++)if(HANDLE t=CreateThread(nullptr,0,DecodeWorker,nullptr,0,nullptr)){CloseHandle(t);decodeWorkers++;}
  if(!decodeWorkers){CloseHandle(j->done);j->done=nullptr;return false;}
+ decodeActive.fetch_add(1,std::memory_order_relaxed);
  AcquireSRWLockExclusive(&decodeLock);decodeQueue.push_back(j);ReleaseSRWLockExclusive(&decodeLock);WakeConditionVariable(&decodeWake);return true;}
-// A 4x UI mask can be opaque where its 1x mask is clear (255): Codex's 4K message-window masks have 3,000-11,000 such
-// pixels around the Korean button labels, dark in the picture, and they showed as thin dark box lines the 1x screen does
-// not have (the opening's sky, 10-25: 「실제 오프닝 부분 하늘 보면 검은색 사각형 무늬가 있어」). Every 4x mask is kept inside
-// its 1x mask: where the 1x pixel is clear, its whole 4x4 block is clear. Partly clear 1x pixels keep the 4x detail.
-// Authored 4x menu glyphs have their own validated coverage; clipping them to
-// enlarged 1x glyphs destroys their strokes. Other masks retain the sky-artifact guard.
-static bool AuthoredGlyphMask(uint32_t key){switch(key){case 0xb97b5455u:case 0xe07abd81u:case 0xfedb2e85u:case 0x66eecf2fu:case 0xc3bb0735u:case 0xadb21c8au:case 0x719bdb25u:case 0xb0b72c32u:case 0x4cfbf295u:case 0x7bebff97u:case 0x0b5b8845u:case 0xfd7f8d39u:case 0x363ba1f5u:case 0x36235e9cu:case 0xb46b3624u:case 0xc775ec49u:case 0xdff71c66u:case 0xc1be3669u:case 0xf2186fcbu:case 0x69de5283u:case 0x8eddee56u:case 0x22ce5072u:return true;default:return false;}}
-static void ClipMaskToBase(Shadow*s,Bitmap*b,uint32_t key){if(AuthoredGlyphMask(key)||!b->format||s->b.w!=b->w*4||s->b.h!=b->h*4||s->pixels.empty())return;
- for(int y=0;y<b->h;y++){const unsigned char*r1=b->pixels+size_t(y)*b->pitch;
-  for(int x=0;x<b->w;x++){if(r1[x]!=255)continue;for(int k=0;k<4;k++)memset(s->pixels.data()+size_t(y*4+k)*s->b.pitch+size_t(x)*4,255,4);}}}
 static void Join(Shadow*s){DecodeJob*j=s->job;if(!j)return;s->job=nullptr;LONGLONG t=Now();WaitForSingleObject(j->done,INFINITE);double waited=Ms(t);CloseHandle(j->done);if(perf)pDecode+=waited;
  Bitmap*b=j->b;if(j->jxlFailed)JxlFailed(j->patch?j->baseKey:j->key,"decode");
- if(SUCCEEDED(j->hr)){auto&target=j->selectable&&!cg4k?s->alternate:s->pixels;if(j->selectable)BasePixels(s,b,cg4k?s->alternate:s->pixels);ClipMaskToBase(s,b,j->key);KeepArt(j->key,j->w,j->h,j->format,target);s->blank=false;
-  if(j->patch&&!j->basePixels.empty())KeepArt(j->baseKey,j->w,j->h,j->format,j->basePixels);}   // the next expression of this base decodes only its patch
- else{Unblank(s,b);if(auto tag=assets.find(b);tag!=assets.end())tag->second.hd=false;if(j->selectable)cgApplyFailed=true;if(logFile){fprintf(logFile,"asset error %08x hr=%08lx\n",j->key,j->hr);fflush(logFile);}}
+ if(j->toGpu){
+  if(SUCCEEDED(j->hr)&&j->patch&&!j->gpuTex.Valid()&&j->gpuBase.Valid()&&!j->patchBuf.empty()){
+   j->gpuTex=GpuMakePatchedSprite(j->gpuBase,j->patchBuf.data(),j->patchPitch,j->patchFmt,{j->box.x*4,j->box.y*4,j->box.w*4,j->box.h*4});
+   if(!j->gpuTex.Valid())j->hr=E_FAIL;
+  }
+  if(SUCCEEDED(j->hr)&&j->gpuTex.Valid()){
+   GpuTex& target=(j->selectable&&!cg4k)?s->gAlt:s->gMain;
+   GpuTex& other=(j->selectable&&!cg4k)?s->gMain:s->gAlt;
+   GpuRecycleTex(target);
+   j->gpuTex.shared=true;target=j->gpuTex;
+   GpuKeepArt(j->key,j->w,j->h,j->format,std::move(j->gpuTex),false);
+   if(j->patch&&!j->baseReady&&j->gpuBase.Valid())GpuKeepArt(j->baseKey,j->w,j->h,j->format,std::move(j->gpuBase),false);
+   if(j->selectable){GpuBasePixels(other,b);s->hasAlt=true;}
+   s->blank=false;
+  }else{Unblank(s,b);if(auto tag=assets.find(b);tag!=assets.end())tag->second.hd=false;if(j->selectable)cgApplyFailed=true;if(logFile){fprintf(logFile,"asset error %08x hr=%08lx\n",j->key,j->hr);fflush(logFile);}}
+ }else{
+  if(SUCCEEDED(j->hr)){auto&target=j->selectable&&!cg4k?s->alternate:s->pixels;if(j->selectable)BasePixels(s,b,cg4k?s->alternate:s->pixels);ClipMaskToBase(s,b,j->key);KeepArt(j->key,j->w,j->h,j->format,target);s->blank=false;
+   if(j->patch&&!j->basePixels.empty())KeepArt(j->baseKey,j->w,j->h,j->format,j->basePixels);}
+  else{Unblank(s,b);if(auto tag=assets.find(b);tag!=assets.end())tag->second.hd=false;if(j->selectable)cgApplyFailed=true;if(logFile){fprintf(logFile,"asset error %08x hr=%08lx\n",j->key,j->hr);fflush(logFile);}}
+ }
  if(perf&&logFile){fprintf(logFile,"perf_load key=%08x size=%dx%d cg=%d cached=0 src=%s decode=%.1f waited=%.1f since_load=%.1f\n",j->key,b->w,b->h,j->selectable,j->src,j->ms,waited,Ms(j->submitted));}
  delete j;}
 static void JoinAll(){for(auto&a:shadows)if(a.second->job)Join(a.second.get());}
-// fp: Fingerprint(b), computed once by the caller
-// Standing pictures (tools/sprite_index.py -> hires-sprites.txt; the user, 10-25: 「인물 그림 4K를 바탕+얼굴 조각 방식으로
-// 하자」): the game keeps an expression as its changed pixels over a base, so its 4x is the base's 4x with the 4x of the
-// changed box laid over it (P <key> <base key> <x> <y> <w> <h>, 1x box, the patch in hires-patch\<key>); a mask is the 4x
-// of the first mask with the same pixels (M <key> <file key>; gray 4x art was otherwise the UI's alone).
 struct SpritePatch {uint32_t base;Box box;};static std::unordered_map<uint32_t,SpritePatch> spritePatches;static std::unordered_map<uint32_t,uint32_t> spriteMasks;
 static void SpriteIndex(){static bool read=false;if(read)return;read=true;wchar_t p[MAX_PATH];swprintf_s(p,L"%s\\hires-sprites.txt",root);FILE*f=nullptr;if(_wfopen_s(&f,p,L"r")||!f)return;char line[160];
  while(fgets(line,sizeof line,f)){char kind=0;unsigned a=0,c=0;int x=0,y=0,w=0,h=0;
   if(line[0]=='P'&&sscanf_s(line,"%c %x %x %d %d %d %d",&kind,1,&a,&c,&x,&y,&w,&h)==7&&w>0&&h>0)spritePatches[a]={c,{x,y,w,h}};else if(line[0]=='M'&&sscanf_s(line,"%c %x %x",&kind,1,&a,&c)==3)spriteMasks[a]=c;}
- fclose(f);if(logFile){fprintf(logFile,"sprites patches=%zu masks=%zu\n",spritePatches.size(),spriteMasks.size());fflush(logFile);}}
-static ULONGLONG titleShownTick=0;   // when a title picture was last drawn (flow.inc: was the story map opened at the title?)
-static bool LoadHD(Bitmap* b,const char* name,uint64_t fp){if(flowWarmStage==2)return false;if(!Valid(b))return false;Init();SpriteIndex();uint32_t key=Key(name);
+ fclose(f);if(logFile){fprintf(logFile,"sprites patches=%zu masks=%zu\n",spritePatches.size(),spriteMasks.size());LogFlush();}}
+// Legacy Chronicle-only assets (never shown since chronicle_proto.inc always renders the D2D Chronicle over it!)
+static bool IsChronicleLegacyArt(const char*name){
+ if(!name||!*name)return false;
+ return strstr(name,"\x83\x4e\x83\x8d\x83\x6a\x83\x4e\x83\x8b")!=nullptr      // クロニクル*
+     || strstr(name,"\x96\xbc\x91\x4f\x83\x76\x83\x8c\x81\x5b\x83\x67\x5f")!=nullptr  // 名前プレート_*
+     || strstr(name,"\x96\xda\x89\x42\x82\xb5")!=nullptr                      // 目隠し
+     || strstr(name,"\x89\x45\x8f\xe3\x81\xa3\x83\x5f\x81\x5b\x83\x4e")!=nullptr;     // 右上▲ダーク
+}
+static ULONGLONG titleShownTick=0;
+static bool LoadHD(Bitmap* b,const char* name,uint64_t fp){if(flowWarmStage==2||IsChronicleLegacyArt(name))return false;if(!Valid(b))return false;Init();SpriteIndex();uint32_t key=Key(name);
  auto sm=spriteMasks.find(key);uint32_t art=sm!=spriteMasks.end()?sm->second:key;auto sp=b->format?spritePatches.end():spritePatches.find(key);const SpritePatch*patch=sp!=spritePatches.end()?&sp->second:nullptr;
  if(b->format&&sm==spriteMasks.end()&&!std::binary_search(std::begin(uiGrayKeys),std::end(uiGrayKeys),key))return false;if(missing.count(key)||!wic)return false;
- uint32_t file=patch?patch->base:art;wchar_t path[MAX_PATH],jpath[MAX_PATH],ppath[MAX_PATH]{},pjpath[MAX_PATH]{};swprintf_s(path,L"%s\\hires\\%08x.png",root,file);swprintf_s(jpath,L"%s\\hires-jxl\\%08x.jxl",root,file);bool png=false,jx=JxlCurrent(file,jpath,path,png);
- bool ppng=false,pjx=false;if(patch){swprintf_s(ppath,L"%s\\hires-patch\\%08x.png",root,key);swprintf_s(pjpath,L"%s\\hires-patch\\%08x.jxl",root,key);pjx=JxlCurrent(key,pjpath,ppath,ppng);}
- if((!png&&!jx)||(patch&&!ppng&&!pjx)){missing.insert(key);return false;}   // an expression without its patch keeps its 1x, not its base's face
- Timing timer(pDecode);LONGLONG lt0=Now();int w=b->w*4,h=b->h*4;PrefetchClaim(key);PrefetchDrain();const Decoded* hit=CachedArt(art,w,h,b->format);bool selectable=IsCG(key)&&!Off(OFF_ALT);
- struct DecodeScope{DecodeScope(){decoding++;}~DecodeScope(){decoding--;}} decodeScope;   // Named loading can expose a cached RGB record before the caller replaces its old matte.
- // the decode (and for CGs the low-res fill of the other quality) writes every 4x pixel, so the shadow is taken blank
+ uint32_t file=patch?patch->base:art;wchar_t path[MAX_PATH],jpath[MAX_PATH],ppath[MAX_PATH]{},pjpath[MAX_PATH]{};swprintf_s(path,L"%s\\hires\\%08x.png",root,file);swprintf_s(jpath,L"%s\\hires-jxl\\%08x.jxl",root,file);bool png=false,jx=JxlCurrent(file,jpath,path,png,false);
+ bool ppng=false,pjx=false;if(patch){swprintf_s(ppath,L"%s\\hires-patch\\%08x.png",root,key);swprintf_s(pjpath,L"%s\\hires-patch\\%08x.jxl",root,key);pjx=JxlCurrent(key,pjpath,ppath,ppng,true);}
+ if((!png&&!jx)||(patch&&!ppng&&!pjx)){missing.insert(key);return false;}
+ Timing timer(pDecode);LONGLONG lt0=Now();int w=b->w*4,h=b->h*4;PrefetchClaim(key);PrefetchDrain();bool selectable=IsCG(key)&&!Off(OFF_ALT);
+ struct DecodeScope{DecodeScope(){decoding++;}~DecodeScope(){decoding--;}} decodeScope;
  auto s=Get(b,{0,0,b->w,b->h},true,false,true);if(!s)return false;struct BlankGuard{Shadow*s;Bitmap*b;~BlankGuard(){Unblank(s,b);}} guard{s,b};
- SettleFor(s);if(selectable)EnsureAlternate(s);else if(!s->alternate.empty())DropAlternate(s);auto&target=selectable&&!cg4k?s->alternate:s->pixels;
- if(hit){if(target.size()!=hit->pixels.size()){if(logFile){fprintf(logFile,"asset error %08x hr=%08lx\n",key,E_UNEXPECTED);fflush(logFile);}return false;}
-  ParallelCopy(target.data(),hit->pixels.data(),target.size());if(selectable)BasePixels(s,b,cg4k?s->alternate:s->pixels);ClipMaskToBase(s,b,art);s->blank=false;
-  if(perf&&logFile)fprintf(logFile,"perf_load key=%08x size=%dx%d cg=%d cached=1 src=cache ms=%.1f\n",key,b->w,b->h,selectable,Ms(lt0));}
- else{auto*j=new DecodeJob();j->s=s;j->b=b;j->key=art;j->w=w;j->h=h;j->format=b->format;j->pitch=s->b.pitch;j->selectable=selectable;j->jxl=jx;j->png=png;
-  wcscpy_s(j->path,path);wcscpy_s(j->jpath,jpath);j->target=target.data();j->size=target.size();j->submitted=lt0;
-  if(patch){j->patch=true;j->baseKey=patch->base;j->box=patch->box;j->ppng=ppng;j->pjxl=pjx;wcscpy_s(j->ppath,ppath);wcscpy_s(j->pjpath,pjpath);
-   if(const Decoded*bh=CachedArt(patch->base,w,h,b->format);bh&&bh->pixels.size()==target.size()){ParallelCopy(target.data(),bh->pixels.data(),target.size());j->baseReady=true;}}   // its base was decoded for an earlier expression
-  if(Off(OFF_ASYNC)){if(!(j->done=CreateEventW(nullptr,TRUE,FALSE,nullptr))){delete j;return false;}DecodeRun(*j);s->job=j;guard.s=nullptr;Join(s);}   // on the spot, as before
-  else{if(!SubmitDecode(j)){delete j;return false;}   // the guard upscales the low-res picture instead
-   s->job=j;guard.s=nullptr;}}   // the shadow stays blank until Join
+ SettleFor(s);
+ if(gpuOn){
+  if(selectable)s->hasAlt=true;else if(s->hasAlt)DropAlternate(s);
+  if(const GpuDecoded* ghit=GpuCachedArt(art,w,h,b->format)){
+   GpuTex& target=(selectable&&!cg4k)?s->gAlt:s->gMain;
+   GpuTex& other=(selectable&&!cg4k)?s->gMain:s->gAlt;
+   GpuRecycleTex(target);
+   target=ghit->tex;
+   if(selectable)GpuBasePixels(other,b);
+   s->blank=false;
+   if(perf&&logFile)fprintf(logFile,"perf_load key=%08x size=%dx%d cg=%d cached=1 src=gpu_cache ms=%.2f\n",key,b->w,b->h,selectable,Ms(lt0));
+  }else{
+   auto*j=new DecodeJob();j->s=s;j->b=b;j->key=art;j->w=w;j->h=h;j->format=b->format;j->pitch=s->b.pitch;j->selectable=selectable;j->jxl=jx;j->png=png;j->toGpu=true;
+   wcscpy_s(j->path,path);wcscpy_s(j->jpath,jpath);j->submitted=lt0;
+   if(b->format&&!AuthoredGlyphMask(art)){j->mask1x.assign(b->pixels,b->pixels+size_t(b->pitch)*b->h);j->mask1xPitch=b->pitch;}
+   if(patch){j->patch=true;j->baseKey=patch->base;j->box=patch->box;j->ppng=ppng;j->pjxl=pjx;wcscpy_s(j->ppath,ppath);wcscpy_s(j->pjpath,pjpath);
+    if(const GpuDecoded* bh=GpuCachedArt(patch->base,w,h,b->format)){j->gpuBase=bh->tex;j->baseReady=true;}}
+   if(Off(OFF_ASYNC)){if(!(j->done=CreateEventW(nullptr,TRUE,FALSE,nullptr))){delete j;return false;}DecodeRun(*j,nullptr);s->job=j;guard.s=nullptr;Join(s);}
+   else{if(!SubmitDecode(j)){delete j;return false;}s->job=j;guard.s=nullptr;}
+  }
+ }else{
+  const Decoded* hit=CachedArt(art,w,h,b->format);
+  if(selectable)EnsureAlternate(s);else if(!s->alternate.empty())DropAlternate(s);auto&target=selectable&&!cg4k?s->alternate:s->pixels;
+  if(hit){if(target.size()!=hit->pixels.size()){if(logFile){fprintf(logFile,"asset error %08x hr=%08lx\n",key,E_UNEXPECTED);fflush(logFile);}return false;}
+   ParallelCopy(target.data(),hit->pixels.data(),target.size());if(selectable)BasePixels(s,b,cg4k?s->alternate:s->pixels);ClipMaskToBase(s,b,art);s->blank=false;
+   if(perf&&logFile)fprintf(logFile,"perf_load key=%08x size=%dx%d cg=%d cached=1 src=cache ms=%.1f\n",key,b->w,b->h,selectable,Ms(lt0));}
+  else{auto*j=new DecodeJob();j->s=s;j->b=b;j->key=art;j->w=w;j->h=h;j->format=b->format;j->pitch=s->b.pitch;j->selectable=selectable;j->jxl=jx;j->png=png;
+   wcscpy_s(j->path,path);wcscpy_s(j->jpath,jpath);j->target=target.data();j->size=target.size();j->submitted=lt0;
+   if(patch){j->patch=true;j->baseKey=patch->base;j->box=patch->box;j->ppng=ppng;j->pjxl=pjx;wcscpy_s(j->ppath,ppath);wcscpy_s(j->pjpath,pjpath);
+    if(const Decoded*bh=CachedArt(patch->base,w,h,b->format);bh&&bh->pixels.size()==target.size()){ParallelCopy(target.data(),bh->pixels.data(),target.size());j->baseReady=true;}}
+   if(Off(OFF_ASYNC)){if(!(j->done=CreateEventW(nullptr,TRUE,FALSE,nullptr))){delete j;return false;}DecodeRun(*j,nullptr);s->job=j;guard.s=nullptr;Join(s);}
+   else{if(!SubmitDecode(j)){delete j;return false;}s->job=j;guard.s=nullptr;}}
+ }
  Dirty(s,{0,0,b->w,b->h});assets[b]={name,fp,true};loads++;if(key==0xef1f6a40u||key==0xd6925685u||key==0xc1e942c6u){titleReady=true;titleShownTick=GetTickCount64();}
  if(logFile){if(patch)fprintf(logFile,"asset %08x %dx%d -> %dx%d patch_on=%08x\n",key,b->w,b->h,w,h,patch->base);else if(art!=key)fprintf(logFile,"asset %08x %dx%d -> %dx%d file=%08x\n",key,b->w,b->h,w,h,art);
-  else fprintf(logFile,"asset %08x %dx%d -> %dx%d\n",key,b->w,b->h,w,h);fflush(logFile);}return true;}
-// Each shadow's quality copies swapped; sizes from the shadow itself, never its engine bitmap, which may be gone by now
-// (11-25: a switch read a freed one and crashed).
-static void ApplyCG(){if(!cgPending||flowWarmStage)return;JoinAll();SettleAll();auto t=Now();unsigned changed=0;if(cgDesired!=cg4k){for(auto&a:shadows){auto*s=a.second.get();if(s->alternate.empty())continue;s->pixels.swap(s->alternate);s->b.pixels=s->pixels.data();Dirty(s,{0,0,s->b.w/4,s->b.h/4});changed++;}cg4k=cgDesired;}cgPending=false;QualityStatus();InvalidateRect(game,nullptr,FALSE);if(logFile){fprintf(logFile,"cg_apply quality=%s source_count=%u failed=%d pending=0 ms=%.3f\n",cg4k?"4k":"base",changed,cgApplyFailed,Ms(t));fflush(logFile);}}
+  else fprintf(logFile,"asset %08x %dx%d -> %dx%d\n",key,b->w,b->h,w,h);LogFlush();}return true;}
+
+static void ApplyCG(){if(!cgPending||flowWarmStage)return;JoinAll();SettleAll();auto t=Now();unsigned changed=0;if(cgDesired!=cg4k){for(auto&a:shadows){auto*s=a.second.get();if(!HasAlt(s))continue;if(gpuOn){std::swap(s->gMain,s->gAlt);}else{s->pixels.swap(s->alternate);s->b.pixels=s->pixels.data();}Dirty(s,{0,0,s->b.w/4,s->b.h/4});changed++;}cg4k=cgDesired;}cgPending=false;QualityStatus();InvalidateRect(game,nullptr,FALSE);if(logFile){fprintf(logFile,"cg_apply quality=%s source_count=%u failed=%d pending=0 ms=%.3f\n",cg4k?"4k":"base",changed,cgApplyFailed,Ms(t));fflush(logFile);}}
+
+// ------------------------------------------------------------------------------------------------ fast-jump stub pool (flowWarmStage == 2)
 using LoadFn=Bitmap*(__cdecl*)(const char*);static LoadFn oldLoad,oldLoadDirect;
-static ULONGLONG lastLoadTick=0;   // the last picture the engine asked for (flow.inc: a screen being rebuilt has settled)
-static Bitmap* LoadCommon(LoadFn fn,const char* n){if(nesting)return fn(n);nesting++;HitchTime ht(hLoadMs);LONGLONG engineLoad=hitch?Now():0;Bitmap* b=fn(n);lastLoadTick=GetTickCount64();if(hitch)hEngLoadMs+=Ms(engineLoad);if(probe&&logFile){fprintf(logFile,"load call %s %dx%d\n",n,b?b->w:0,b?b->h:0);fflush(logFile);}{try{bool loaded=false;uint64_t fp=Valid(b)?Fingerprint(b):0;
-  // The engine hands back the bitmap it already had (same name, same pixels): its shadow still holds the 4x art, and a CG
-  // both qualities, so there is nothing to decode or copy again (a cached reload cost ~9 ms).
-  if(Valid(b)){auto tag=assets.find(b);bool same=tag!=assets.end()&&Key(tag->second.name.c_str())==Key(n)&&tag->second.hash==fp;auto sh=same&&tag->second.hd?shadows.find(b):shadows.end();
-   if(!Off(OFF_REUSE)&&sh!=shadows.end()&&(!IsCG(Key(n))||Off(OFF_ALT)||!sh->second->alternate.empty())){loaded=true;hLoadReuse++;sh->second->age=++tick;}else{if(!same)ForgetShadow(b);loaded=LoadHD(b,n,fp);}}
-  if(!loaded&&hdPack&&Valid(b)&&IsCG(Key(n))&&flowWarmStage!=2){cgApplyFailed=true;if(logFile){fprintf(logFile,"required_asset_failed key=%08x name=%s format=%d used=%llu\n",Key(n),n,b->format,used);fflush(logFile);}}if(Valid(b))assets[b]={n,fp,loaded};if(Valid(b)&&!b->format)PrefetchAfter(Key(n));}catch(const std::bad_alloc&){cgApplyFailed=true;if(logFile)fprintf(logFile,"asset allocation fallback\n");}nesting--;}return b;}
+using FreeFn=int(__cdecl*)(Bitmap*,int);static FreeFn oldFree;
+static ULONGLONG lastLoadTick=0;
+static bool fcStoryEntered=false;
+static std::unordered_set<Bitmap*> fastStubs;
+static std::vector<Bitmap*> fastStubPool;
+static std::unordered_map<uint32_t,uint32_t> fastDims;
+static void FastStubFlush(){
+ for(Bitmap*b:fastStubPool)if(b&&oldFree)oldFree(b,1);
+ fastStubPool.clear();fastStubs.clear();
+}
+static bool FastStubAllowed(const char*n,uint32_t key,int&outFmt,bool&isSolid){
+ isSolid=false;if(!n||!*n)return false;
+ const char*base=n;for(const char*p=n;*p;p++)if(*p=='\\'||*p=='/')base=p+1;
+ std::string lo;for(const char*p=base;*p&&lo.size()<96;p++)lo.push_back(char((*p>='A'&&*p<='Z')?(*p-'A'+'a'):*p));
+ if(lo.size()>=4&&lo.compare(lo.size()-4,4,".rct")==0)outFmt=0;
+ else if(lo.size()>=4&&lo.compare(lo.size()-4,4,".rc8")==0)outFmt=1;
+ else if(lo.find('.')==std::string::npos)outFmt=0;
+ else return false;
+ // Never stub persistent UI/console/system bitmaps
+ static const char* deny[]={"console","sys","msg","cur","font","title","menu","save","load","cfg","conf","hist","chro","auto","btn","win","bar","plate","icon","name","waku","log","select","choice"};
+ for(const char*d:deny)if(lo.find(d)!=std::string::npos)return false;
+ if(lo=="black.rct"||lo=="white.rct"||lo=="red.rct"||lo=="black"||lo=="white"||lo=="red"){isSolid=true;return true;}
+ if(lo.compare(0,3,"bg_")==0||lo.compare(0,2,"ev")==0||lo.compare(0,4,"netu")==0||lo.compare(0,5,"catch")==0)return true;
+ if(outFmt==0&&spritePatches.count(key))return true;
+ if(outFmt==1&&spriteMasks.count(key))return true;
+ if(pfDims.count(key))return true;
+ return false;
+}
+static Bitmap* LoadCommon(LoadFn fn,const char* n){if(nesting)return fn(n);nesting++;HitchTime ht(hLoadMs);
+ if(flowWarmStage==2){
+  if(!pfTried)PrefetchLoad();SpriteIndex();
+  uint32_t key=0,canon=0;int fmt=0;bool isSolid=false,allowed=false;
+  if(fcStoryEntered){
+   key=Key(n);allowed=FastStubAllowed(n,key,fmt,isSolid);
+   if(allowed){
+    if(fmt==0){auto sp=spritePatches.find(key);canon=sp!=spritePatches.end()?sp->second.base:key;}
+    else{auto sm=spriteMasks.find(key);canon=sm!=spriteMasks.end()?sm->second:key;}
+    int sw=0,sh=0;
+    if(isSolid){sw=800;sh=600;}
+    else if(auto it=fastDims.find(canon);it!=fastDims.end()){sw=int(it->second>>16);sh=int(it->second&0xffffu);}
+    else if(auto pit=pfDims.find(canon);pit!=pfDims.end()){sw=int(pit->second>>16);sh=int(pit->second&0xffffu);}
+    if(sw>0&&sh>0){
+     Bitmap* stub=nullptr;
+     for(size_t i=fastStubPool.size();i-->0;){Bitmap*cand=fastStubPool[i];if(cand->w==sw&&cand->h==sh&&cand->format==fmt){stub=cand;fastStubPool.erase(fastStubPool.begin()+i);break;}}
+     if(!stub)stub=fmt?((Bitmap*(__cdecl*)(int,int,int))0x43b340)(sw,sh,0):((Bitmap*(__cdecl*)(int,int,int))0x43b320)(sw,sh,0);
+     if(stub){stub->keep=0;stub->mask=nullptr;fastStubs.insert(stub);lastLoadTick=GetTickCount64();nesting--;return stub;}
+    }
+   }
+  }
+  LONGLONG engineLoad=hitch?Now():0;Bitmap*b=fn(n);lastLoadTick=GetTickCount64();if(hitch)hEngLoadMs+=Ms(engineLoad);
+  if(Valid(b)){fastStubs.erase(b);if(allowed&&canon){fastDims[canon]=(uint32_t(b->w)<<16)|uint32_t(b->h);fastStubs.insert(b);}if(shadows.count(b))ForgetShadow(b);}
+  nesting--;return b;
+ }
+ LONGLONG engineLoad=hitch?Now():0;Bitmap* b=fn(n);lastLoadTick=GetTickCount64();if(hitch)hEngLoadMs+=Ms(engineLoad);if(probe&&logFile){fprintf(logFile,"load call %s %dx%d\n",n,b?b->w:0,b?b->h:0);LogFlush();}{try{bool loaded=false;uint64_t fp=Valid(b)?Fingerprint(b):0;
+  if(Valid(b)){fastStubs.erase(b);auto tag=assets.find(b);uint32_t k=Key(n);bool same=tag!=assets.end()&&Key(tag->second.name.c_str())==k&&tag->second.hash==fp;auto sh=same&&tag->second.hd?shadows.find(b):shadows.end();
+   if(!Off(OFF_REUSE)&&sh!=shadows.end()&&(!IsCG(k)||Off(OFF_ALT)||HasAlt(sh->second.get()))){loaded=true;hLoadReuse++;sh->second->age=++tick;}else{if(!same)ForgetShadow(b);loaded=LoadHD(b,n,fp);}}
+  if(!loaded&&hdPack&&Valid(b)&&IsCG(Key(n))&&flowWarmStage!=2&&!IsChronicleLegacyArt(n)){cgApplyFailed=true;if(logFile){fprintf(logFile,"required_asset_failed key=%08x name=%s format=%d used=%llu\n",Key(n),n,b->format,used);fflush(logFile);}}if(Valid(b))assets[b]={n,fp,loaded};if(Valid(b)&&!b->format)PrefetchAfter(Key(n));}catch(const std::bad_alloc&){cgApplyFailed=true;if(logFile)fprintf(logFile,"asset allocation fallback\n");}nesting--;}return b;}
 static Bitmap* __cdecl Load(const char*n){return LoadCommon(oldLoad,n);}
 static Bitmap* __cdecl LoadDirect(const char*n){return LoadCommon(oldLoadDirect,n);}
-using FreeFn=int(__cdecl*)(Bitmap*,int);static FreeFn oldFree;
-static int __cdecl Free(Bitmap* b,int force){if(b && !force && b->keep)return oldFree(b,force);HitchTime ht(hFreeMs);assets.erase(b);ForgetShadow(b);return oldFree(b,force);}
+static int __cdecl Free(Bitmap* b,int force){
+ if(b&&!force&&flowWarmStage==2&&fastStubs.count(b)){
+  if(!b->keep&&fastStubPool.size()<32){b->keep=1;b->mask=nullptr;fastStubPool.push_back(b);return 0;}
+ }
+ if(b && !force && b->keep)return oldFree(b,force);
+ fastStubs.erase(b);HitchTime ht(hFreeMs);assets.erase(b);ForgetShadow(b);return oldFree(b,force);}
 using CopyFn=void(__cdecl*)(Bitmap*,Box*,Bitmap*,Box*);using AlphaFn=void(__cdecl*)(Bitmap*,Box*,Bitmap*,Box*,int);using TransformFn=void(__cdecl*)(Bitmap*,Box*,Bitmap*,Box*,double,double,double);
 static CopyFn oldCopy,oldSwap;static AlphaFn oldAlpha,oldMask;static TransformFn oldTransform;
 // One large 4x Copy/Mask/Alpha blit split into row bands over persistent workers. The engine's loops (0x442870, 0x440640,
@@ -342,33 +582,102 @@ static void Banded(CopyFn copy,AlphaFn alpha,Bitmap*a,Box x,Bitmap*b,Box y,int t
  auto p0=Rows(b,y.y,y.h),m0=Rows(b->mask,y.y,y.h);bandPool.Run(j.bands,BandRun,&j);auto p1=Rows(b,y.y,y.h),m1=Rows(b->mask,y.y,y.h);
  PutRows(b,y.y,p0);PutRows(b->mask,y.y,m0);Single(j);bool same=p1==Rows(b,y.y,y.h)&&m1==Rows(b->mask,y.y,y.h);bandParity[kind]++;
  if(logFile){fprintf(logFile,"perf_band_parity n=%d kind=%c bands=%d size=%dx%d mask=%d equal=%d\n",bandParity[kind],"CMA"[kind],j.bands,x.w,x.h,b->mask!=nullptr,same);fflush(logFile);}}
+static bool chronicleOpen=false;   // the game's 연표 script is up (defer.inc); the 연표 view (chronicle_proto.inc) covers it
+namespace cproto{void Tick();void Frame();bool Shown();bool Covered();bool MapUp();}   // chronicle_proto.inc: the 연표 view
 static Box Scale(Box r){return {r.x*4,r.y*4,r.w*4,r.h*4};}
 // cover: the blit is a Copy over all of b, so a new shadow for b is taken blank (no upscale it would overwrite at once).
 static bool Pair(Bitmap* a,Box* ar,Bitmap* b,Box* br,Shadow*& sa,Shadow*& sb,bool swap=false,bool useMask=false,bool cover=false,bool transform=false){
- // Transform's destination box describes its centre, not a pre-clipped blit. The modal sprite uses a
- // 596x596 box at (0,-33) even when settled. The engine clips it internally (0x4437a1..0x4437ef);
- // rejecting it here discarded every 4x glyph/plate. Get clips only the synchronization region;
- // preserve the original box for the transform itself so clipping cannot move its centre.
  if(flowWarmStage==2)return false;
  if(!Valid(a)||!Valid(b)||ar->x<0||ar->y<0||ar->w<0||ar->h<0||ar->x+ar->w>a->w||ar->y+ar->h>a->h)return false;
  if(!transform&&(br->x<0||br->y<0||br->x+br->w>b->w||br->y+br->h>b->h))return false;
  if(transform){Box visible=Clip(b,*br);if(visible.w<=0||visible.h<=0)return false;}
  if(!shadows.count(a)&&!shadows.count(b))return false;bool fresh=cover&&!shadows.count(b);sa=Get(a,*ar,true,useMask);sb=Get(b,*br,true,useMask,fresh&&sa!=nullptr);
- if(sa&&sb){try{if(!sa->alternate.empty()||!sb->alternate.empty()){EnsureAlternate(sb);if(swap||!sa->alternate.empty())EnsureAlternate(sa);}}catch(...){Unblank(sb,b);throw;}return true;}cgApplyFailed=true;return false;}
-// perf only: every top-level blit of one idle chronicle frame (the one after present 150): what does the script redraw?
-static void TraceBlit(char kind,Bitmap*a,const Box&ar,Bitmap*b,const Box&br,int t){if(!perf||!logFile||(pPresent!=150&&!traceFrames&&!traceRecord))return;Bitmap*screen=*(Bitmap**)0x56a6a8;auto named=assets.find(a);auto sa=shadows.find(a),sb=shadows.find(b);bool altA=sa!=shadows.end()&&!sa->second->alternate.empty(),altB=sb!=shadows.end()&&!sb->second->alternate.empty();
+ if(sa&&sb){try{if(HasAlt(sa)||HasAlt(sb)){EnsureAlternate(sb);if(swap||HasAlt(sa))EnsureAlternate(sa);}}catch(...){Unblank(sb,b);throw;}return true;}cgApplyFailed=true;return false;}
+static void TraceBlit(char kind,Bitmap*a,const Box&ar,Bitmap*b,const Box&br,int t){if(!perf||!logFile||(pPresent!=150&&!traceFrames&&!traceRecord))return;Bitmap*screen=*(Bitmap**)0x56a6a8;auto named=assets.find(a);auto sa=shadows.find(a),sb=shadows.find(b);bool altA=sa!=shadows.end()&&HasAlt(sa->second.get()),altB=sb!=shadows.end()&&HasAlt(sb->second.get());
  char note[512];sprintf_s(note,"trace %c src=%p %dx%d box=%d,%d,%d,%d dst=%s%p %dx%d at=%d,%d t=%d shadows=%d%d alt=%d%d mask=%d name=%.200s\n",kind,(void*)a,a->w,a->h,ar.x,ar.y,ar.w,ar.h,b==screen?"SCREEN ":"",(void*)b,b->w,b->h,br.x,br.y,t,sa!=shadows.end(),sb!=shadows.end(),altA,altB,a->mask!=nullptr,named!=assets.end()?named->second.name.c_str():"");TraceNote(note);}
-static void __cdecl Copy(Bitmap* a,Box* ar,Bitmap* b,Box* br){Box target{br->x,br->y,ar->w,ar->h};br=&target;if(nesting){oldCopy(a,ar,b,br);return;}TraceBlit('C',a,*ar,b,*br,0);nesting++;HitchTime hook(hHookMs);Shadow *sa=nullptr,*sb=nullptr;bool hd=false,deferred=false;bool cover=a!=b&&a->pixels!=b->pixels&&br->x==0&&br->y==0&&ar->w==b->w&&ar->h==b->h;try{HitchTime pair(hPairMs);hd=Pair(a,ar,b,br,sa,sb,false,false,cover);}catch(const std::bad_alloc&){cgApplyFailed=true;}if(hd){BlitTiming timer('C',ar->w,ar->h);Box x=Scale(*ar),y=Scale(*br);if(!(deferred=Defer('C',a,b,sa,sb,x,y,0))){Banded(oldCopy,nullptr,&sa->b,x,&sb->b,y,0);if(!sa->alternate.empty()||!sb->alternate.empty()){auto aa=AltBitmap(sa),bb=AltBitmap(sb);Banded(oldCopy,nullptr,&aa,x,&bb,y,0);}}sb->blank=false;blits++;}{HitchTime engine(hEngBlitMs);oldCopy(a,ar,b,br);}if(hd){HitchTime snap(hSnapMs);Snapshot(sb,b,*br);if(sa!=sb&&sa->alternate.empty()&&br->x==0&&br->y==0&&ar->w==b->w&&ar->h==b->h&&!sb->alternate.empty())DropAlternate(sb);}nesting--;}
-static void __cdecl Swap(Bitmap* a,Box* ar,Bitmap* b,Box* br){Box target{br->x,br->y,ar->w,ar->h};br=&target;if(nesting){oldSwap(a,ar,b,br);return;}nesting++;Shadow *sa=nullptr,*sb=nullptr;bool hd=false;try{hd=Pair(a,ar,b,br,sa,sb,true);}catch(const std::bad_alloc&){cgApplyFailed=true;}if(hd){BlitTiming timer('S',ar->w,ar->h);Box x=Scale(*ar),y=Scale(*br);SettleAll();oldSwap(&sa->b,&x,&sb->b,&y);if(!sa->alternate.empty()||!sb->alternate.empty()){auto aa=AltBitmap(sa),bb=AltBitmap(sb);oldSwap(&aa,&x,&bb,&y);}blits++;}oldSwap(a,ar,b,br);if(hd){Snapshot(sa,a,*ar);Snapshot(sb,b,*br);}nesting--;}
-static void AlphaCommon(AlphaFn fn,Bitmap* a,Box* ar,Bitmap* b,Box* br,int alpha){Box target{br->x,br->y,ar->w,ar->h};br=&target;if(nesting){fn(a,ar,b,br,alpha);return;}if(b==*(Bitmap**)0x56a6a8)screenDrawn=true;hAlphas++;
- TraceBlit(fn==oldAlpha?'A':'M',a,*ar,b,*br,alpha);nesting++;HitchTime hook(hHookMs);Shadow *sa=nullptr,*sb=nullptr;bool hd=false,deferred=false;try{HitchTime pair(hPairMs);hd=Pair(a,ar,b,br,sa,sb,false,fn==oldMask);}catch(const std::bad_alloc&){cgApplyFailed=true;}if(hd){BlitTiming timer(fn==oldAlpha?'A':'M',ar->w,ar->h);Box x=Scale(*ar),y=Scale(*br);auto blit=[&](Bitmap*p,Bitmap*q){Banded(nullptr,fn,p,x,q,y,alpha);};
-  if(!(deferred=Defer(fn==oldAlpha?'A':'M',a,b,sa,sb,x,y,alpha))){blit(&sa->b,&sb->b);if(!sa->alternate.empty()||!sb->alternate.empty()){auto aa=AltBitmap(sa),bb=AltBitmap(sb);blit(&aa,&bb);}}blits++;}{HitchTime engine(hEngBlitMs);fn(a,ar,b,br,alpha);}if(hd){HitchTime snap(hSnapMs);Snapshot(sb,b,*br);if(fn==oldMask&&b->mask){auto m=shadows.find(b->mask);if(m!=shadows.end())Snapshot(m->second.get(),b->mask,*br);}}nesting--;}
+static void __cdecl Copy(Bitmap* a,Box* ar,Bitmap* b,Box* br){Box target{br->x,br->y,ar->w,ar->h};br=&target;if(nesting){oldCopy(a,ar,b,br);return;}
+ Bitmap*screen=*(Bitmap**)0x56a6a8;
+ if(flowWarmStage==2&&(b==screen||fastStubs.count(a)||fastStubs.count(b)))return;
+ if(b==screen){screenDrawn=true;if(!chronicleSeen&&IsChronicleArt(a))chronicleSeen=true;}
+ TraceBlit('C',a,*ar,b,*br,0);nesting++;HitchTime hook(hHookMs);
+ if(gpuOn&&b==screen&&cproto::Covered()){CoveredNoteBox(*br);{HitchTime engine(hEngBlitMs);oldCopy(a,ar,b,br);}nesting--;return;}
+ Shadow *sa=nullptr,*sb=nullptr;bool hd=false,deferred=false;bool cover=a!=b&&a->pixels!=b->pixels&&br->x==0&&br->y==0&&ar->w==b->w&&ar->h==b->h;
+ try{HitchTime pair(hPairMs);hd=Pair(a,ar,b,br,sa,sb,false,false,cover);}catch(const std::bad_alloc&){cgApplyFailed=true;}
+ if(hd){BlitTiming timer('C',ar->w,ar->h);Box x=Scale(*ar),y=Scale(*br);
+  if(gpuOn){
+   if(GpuEnsureWritable(sb->gMain,sb->b.w,sb->b.h,b->format,!cover))GpuBlitOp('C',a,sa->gMain,nullptr,sb->gMain,nullptr,x,y,0,b->format!=0);
+   if(HasAlt(sa)||HasAlt(sb)){if(GpuEnsureWritable(sb->gAlt,sb->b.w,sb->b.h,b->format,!cover))GpuBlitOp('C',a,HasAlt(sa)?sa->gAlt:sa->gMain,nullptr,sb->gAlt,nullptr,x,y,0,b->format!=0);}
+  }else if(!(deferred=Defer('C',a,b,sa,sb,x,y,0))){Banded(oldCopy,nullptr,&sa->b,x,&sb->b,y,0);if(!sa->alternate.empty()||!sb->alternate.empty()){auto aa=AltBitmap(sa),bb=AltBitmap(sb);Banded(oldCopy,nullptr,&aa,x,&bb,y,0);}}
+  sb->blank=false;blits++;}
+ {HitchTime engine(hEngBlitMs);oldCopy(a,ar,b,br);}
+ if(hd){HitchTime snap(hSnapMs);Snapshot(sb,b,*br);if(sa!=sb&&!HasAlt(sa)&&br->x==0&&br->y==0&&ar->w==b->w&&ar->h==b->h&&HasAlt(sb))DropAlternate(sb);}nesting--;}
+static void __cdecl Swap(Bitmap* a,Box* ar,Bitmap* b,Box* br){Box target{br->x,br->y,ar->w,ar->h};br=&target;if(nesting){oldSwap(a,ar,b,br);return;}
+ if(flowWarmStage==2&&(b==*(Bitmap**)0x56a6a8||fastStubs.count(a)||fastStubs.count(b)))return;
+ nesting++;Shadow *sa=nullptr,*sb=nullptr;bool hd=false;try{hd=Pair(a,ar,b,br,sa,sb,true);}catch(const std::bad_alloc&){cgApplyFailed=true;}
+ if(hd){BlitTiming timer('S',ar->w,ar->h);Box x=Scale(*ar),y=Scale(*br);
+  if(gpuOn){
+   if(GpuEnsureWritable(sa->gMain,sa->b.w,sa->b.h,a->format)&&GpuEnsureWritable(sb->gMain,sb->b.w,sb->b.h,b->format))GpuSwapOp(sa->gMain,x,sb->gMain,y);
+   if(HasAlt(sa)||HasAlt(sb)){if(GpuEnsureWritable(sa->gAlt,sa->b.w,sa->b.h,a->format)&&GpuEnsureWritable(sb->gAlt,sb->b.w,sb->b.h,b->format))GpuSwapOp(sa->gAlt,x,sb->gAlt,y);}
+  }else{SettleAll();oldSwap(&sa->b,&x,&sb->b,&y);if(!sa->alternate.empty()||!sb->alternate.empty()){auto aa=AltBitmap(sa),bb=AltBitmap(sb);oldSwap(&aa,&x,&bb,&y);}}
+  blits++;}
+ oldSwap(a,ar,b,br);if(hd){Snapshot(sa,a,*ar);Snapshot(sb,b,*br);}nesting--;}
+static void AlphaCommon(AlphaFn fn,Bitmap* a,Box* ar,Bitmap* b,Box* br,int alpha){Box target{br->x,br->y,ar->w,ar->h};br=&target;if(nesting){fn(a,ar,b,br,alpha);return;}
+ Bitmap*screen=*(Bitmap**)0x56a6a8;
+ if(flowWarmStage==2&&(b==screen||fastStubs.count(a)||fastStubs.count(b)))return;
+ if(b==screen){screenDrawn=true;if(!chronicleSeen&&IsChronicleArt(a))chronicleSeen=true;}
+ hAlphas++;
+ TraceBlit(fn==oldAlpha?'A':'M',a,*ar,b,*br,alpha);nesting++;HitchTime hook(hHookMs);
+ if(gpuOn&&b==screen&&cproto::Covered()){CoveredNoteBox(*br);{HitchTime engine(hEngBlitMs);fn(a,ar,b,br,alpha);}nesting--;return;}
+ Shadow *sa=nullptr,*sb=nullptr;bool hd=false,deferred=false;try{HitchTime pair(hPairMs);hd=Pair(a,ar,b,br,sa,sb,false,fn==oldMask);}catch(const std::bad_alloc&){cgApplyFailed=true;}
+ if(hd){BlitTiming timer(fn==oldAlpha?'A':'M',ar->w,ar->h);Box x=Scale(*ar),y=Scale(*br);char k=fn==oldAlpha?'A':'M';
+  if(gpuOn){
+   if(GpuEnsureWritable(sb->gMain,sb->b.w,sb->b.h,b->format)){
+    GpuTex*sm=(k=='M'&&sa->maskShadow)?&sa->maskShadow->gMain:nullptr;
+    GpuTex*dm=nullptr;if(k=='M'&&sb->maskShadow&&GpuEnsureWritable(sb->maskShadow->gMain,sb->maskShadow->b.w,sb->maskShadow->b.h,1))dm=&sb->maskShadow->gMain;
+    GpuBlitOp(k,a,sa->gMain,sm,sb->gMain,dm,x,y,alpha,b->format!=0);
+   }
+   if(HasAlt(sa)||HasAlt(sb)){
+    if(GpuEnsureWritable(sb->gAlt,sb->b.w,sb->b.h,b->format)){
+     GpuTex*sma=(k=='M'&&sa->maskShadow)?(HasAlt(sa->maskShadow)?&sa->maskShadow->gAlt:&sa->maskShadow->gMain):nullptr;
+     GpuTex*dma=nullptr;if(k=='M'&&sb->maskShadow&&GpuEnsureWritable(sb->maskShadow->gAlt,sb->maskShadow->b.w,sb->maskShadow->b.h,1))dma=&sb->maskShadow->gAlt;
+     GpuBlitOp(k,a,HasAlt(sa)?sa->gAlt:sa->gMain,sma,sb->gAlt,dma,x,y,alpha,b->format!=0);
+    }
+   }
+  }else{
+   auto blit=[&](Bitmap*p,Bitmap*q){Banded(nullptr,fn,p,x,q,y,alpha);};
+   if(!(deferred=Defer(k,a,b,sa,sb,x,y,alpha))){blit(&sa->b,&sb->b);if(!sa->alternate.empty()||!sb->alternate.empty()){auto aa=AltBitmap(sa),bb=AltBitmap(sb);blit(&aa,&bb);}}
+  }
+  blits++;}
+ {HitchTime engine(hEngBlitMs);fn(a,ar,b,br,alpha);}
+ if(hd){HitchTime snap(hSnapMs);Snapshot(sb,b,*br);if(fn==oldMask&&b->mask){auto m=shadows.find(b->mask);if(m!=shadows.end())Snapshot(m->second.get(),b->mask,*br);}}nesting--;}
 static void __cdecl Alpha(Bitmap*a,Box*x,Bitmap*b,Box*y,int t){AlphaCommon(oldAlpha,a,x,b,y,t);}static void __cdecl Mask(Bitmap*a,Box*x,Bitmap*b,Box*y,int t){AlphaCommon(oldMask,a,x,b,y,t);}
-static void __cdecl Transform(Bitmap*a,Box*x,Bitmap*b,Box*y,double angle,double sx,double sy){if(nesting){oldTransform(a,x,b,y,angle,sx,sy);return;}if(b==*(Bitmap**)0x56a6a8)screenDrawn=true;nesting++;Shadow *sa=nullptr,*sb=nullptr;bool hd=false;try{hd=Pair(a,x,b,y,sa,sb,false,true,false,true);}catch(const std::bad_alloc&){cgApplyFailed=true;}if(hd){if(perf&&logFile&&(y->x<0||y->y<0||y->x+y->w>b->w||y->y+y->h>b->h)){static int count=0;if(count++<32){fprintf(logFile,"transform4k clipped_target src=%dx%d dst=%dx%d box=%d,%d,%d,%d scale=%.3f,%.3f\n",a->w,a->h,b->w,b->h,y->x,y->y,y->w,y->h,sx,sy);fflush(logFile);}}BlitTiming timer('T',x->w,x->h);Box xx=Scale(*x),yy=Scale(*y);SettleAll();oldTransform(&sa->b,&xx,&sb->b,&yy,angle,sx,sy);if(!sa->alternate.empty()||!sb->alternate.empty()){auto aa=AltBitmap(sa),bb=AltBitmap(sb);oldTransform(&aa,&xx,&bb,&yy,angle,sx,sy);}blits++;}oldTransform(a,x,b,y,angle,sx,sy);if(hd){Snapshot(sb,b,*y);if(b->mask){auto m=shadows.find(b->mask);if(m!=shadows.end())Snapshot(m->second.get(),b->mask,*y);}}nesting--;}
+static void __cdecl Transform(Bitmap*a,Box*x,Bitmap*b,Box*y,double angle,double sx,double sy){if(nesting){oldTransform(a,x,b,y,angle,sx,sy);return;}
+ Bitmap*screen=*(Bitmap**)0x56a6a8;
+ if(flowWarmStage==2&&(b==screen||fastStubs.count(a)||fastStubs.count(b)))return;
+ if(b==screen)screenDrawn=true;
+ nesting++;
+ if(gpuOn&&b==screen&&cproto::Covered()){CoveredNoteBox(*y);oldTransform(a,x,b,y,angle,sx,sy);nesting--;return;}
+ Shadow *sa=nullptr,*sb=nullptr;bool hd=false;try{hd=Pair(a,x,b,y,sa,sb,false,true,false,true);}catch(const std::bad_alloc&){cgApplyFailed=true;}
+ if(hd){if(perf&&logFile&&(y->x<0||y->y<0||y->x+y->w>b->w||y->y+y->h>b->h)){static int count=0;if(count++<32){fprintf(logFile,"transform4k clipped_target src=%dx%d dst=%dx%d box=%d,%d,%d,%d scale=%.3f,%.3f\n",a->w,a->h,b->w,b->h,y->x,y->y,y->w,y->h,sx,sy);fflush(logFile);}}
+  BlitTiming timer('T',x->w,x->h);Box xx=Scale(*x),yy=Scale(*y);
+  if(gpuOn){
+   if(GpuEnsureWritable(sb->gMain,sb->b.w,sb->b.h,b->format)){
+    GpuTex*sm=sa->maskShadow?&sa->maskShadow->gMain:nullptr;
+    GpuTex*dm=nullptr;if(sb->maskShadow&&GpuEnsureWritable(sb->maskShadow->gMain,sb->maskShadow->b.w,sb->maskShadow->b.h,1))dm=&sb->maskShadow->gMain;
+    GpuTransformOp(a,sa->gMain,sm,sb->gMain,dm,xx,yy,angle,sx,sy);
+   }
+   if(HasAlt(sa)||HasAlt(sb)){
+    if(GpuEnsureWritable(sb->gAlt,sb->b.w,sb->b.h,b->format)){
+     GpuTex*sma=sa->maskShadow?(HasAlt(sa->maskShadow)?&sa->maskShadow->gAlt:&sa->maskShadow->gMain):nullptr;
+     GpuTex*dma=nullptr;if(sb->maskShadow&&GpuEnsureWritable(sb->maskShadow->gAlt,sb->maskShadow->b.w,sb->maskShadow->b.h,1))dma=&sb->maskShadow->gAlt;
+     GpuTransformOp(a,HasAlt(sa)?sa->gAlt:sa->gMain,sma,sb->gAlt,dma,xx,yy,angle,sx,sy);
+    }
+   }
+  }else{SettleAll();oldTransform(&sa->b,&xx,&sb->b,&yy,angle,sx,sy);if(!sa->alternate.empty()||!sb->alternate.empty()){auto aa=AltBitmap(sa),bb=AltBitmap(sb);oldTransform(&aa,&xx,&bb,&yy,angle,sx,sy);}}
+  blits++;}
+ oldTransform(a,x,b,y,angle,sx,sy);if(hd){Snapshot(sb,b,*y);if(b->mask){auto m=shadows.find(b->mask);if(m!=shadows.end())Snapshot(m->second.get(),b->mask,*y);}}nesting--;}
 static HWND Game(){return ((HWND(__cdecl*)())0x43aa00)();}
-struct View {int x,y,w,h;};static View Viewport(HWND hwnd){RECT r{};GetClientRect(hwnd,&r);int w=r.right,h=r.bottom;if(w*3>h*4)w=h*4/3;else h=w*3/4;return {(r.right-w)/2,(r.bottom-h)/2,w,h};}
-static bool chronicleOpen=false;   // the game's 연표 script is up (defer.inc); the 연표 view (chronicle_proto.inc) covers it
-namespace cproto{void Tick();void Frame();bool Shown();bool Covered();bool MapUp();}   // chronicle_proto.inc: the 연표 view
+static View Viewport(HWND hwnd){RECT r{};GetClientRect(hwnd,&r);int w=r.right,h=r.bottom;if(w*3>h*4)w=h*4/3;else h=w*3/4;return {(r.right-w)/2,(r.bottom-h)/2,w,h};}
 static void ToLogical(const View&v,int&x,int&y){x=(int)floor(double(x-v.x)*800/std::max(1,v.w));y=(int)floor(double(y-v.y)*600/std::max(1,v.h));}
 static void ToPhysical(const View&v,LONG&x,LONG&y){x=v.x+(int)ceil(double(x)*v.w/800);y=v.y+(int)ceil(double(y)*v.h/600);}
 static BOOL WINAPI Invalidate(HWND h,const RECT* r,BOOL erase){if(r&&h==Game()){auto v=Viewport(h);RECT z{v.x+MulDiv(r->left,v.w,800),v.y+MulDiv(r->top,v.h,600),v.x+(int)ceil(double(r->right)*v.w/800),v.y+(int)ceil(double(r->bottom)*v.h/600)};return InvalidateRect(h,&z,erase);}return InvalidateRect(h,r,erase);}
@@ -486,9 +795,9 @@ static LRESULT CALLBACK ReviewButtonProc(HWND h,UINT msg,WPARAM wp,LPARAM lp){
  return result;
 }
 static void SyncReviewButton(){
- HWND parent=Game();if(!parent)return;
  bool wanted=ReviewButtonWanted();
- if(!wanted){if(reviewButton&&(GetWindowLongW(reviewButton,GWL_STYLE)&WS_VISIBLE)){if(GetFocus()==reviewButton)SetFocus(parent);ShowWindow(reviewButton,SW_HIDE);}return;}
+ if(!wanted){if(reviewButton&&(GetWindowLongW(reviewButton,GWL_STYLE)&WS_VISIBLE)){HWND parent=Game();if(parent&&GetFocus()==reviewButton)SetFocus(parent);ShowWindow(reviewButton,SW_HIDE);}return;}
+ HWND parent=Game();if(!parent)return;
  if(!reviewButton){
   if(!(GetWindowLongW(parent,GWL_STYLE)&WS_CLIPCHILDREN))SetWindowLongW(parent,GWL_STYLE,GetWindowLongW(parent,GWL_STYLE)|WS_CLIPCHILDREN);
   reviewButton=CreateWindowExW(0,L"BUTTON",L"검수용 모든 콘텐츠 개방",WS_CHILD|WS_TABSTOP|BS_OWNERDRAW,0,0,1,1,parent,(HMENU)(UINT_PTR)REVIEW_BUTTON_ID,GetModuleHandleW(nullptr),nullptr);
@@ -532,7 +841,7 @@ static void ApplyDisplayMode(int full,bool honorStartup){Init();SettleAll();auto
  *(int*)0x56ac78=0;
  if(fullscreen){desired=mi.rcMonitor;SetMenu(game,nullptr);SetWindowLongA(game,GWL_STYLE,WS_POPUP|WS_CLIPCHILDREN|(probe?0:WS_VISIBLE));SetWindowPos(game,HWND_TOP,probe?-20000:mi.rcMonitor.left,probe?-20000:mi.rcMonitor.top,mi.rcMonitor.right-mi.rcMonitor.left,mi.rcMonitor.bottom-mi.rcMonitor.top,SWP_FRAMECHANGED|SWP_NOACTIVATE|SWP_NOREDRAW);}
  else{SetWindowLongA(game,GWL_STYLE,(probe?(oldStyle&~WS_VISIBLE):oldStyle)|WS_CLIPCHILDREN);SetMenu(game,oldMenu);RECT rc{0,0,1600,1200};int maxh=mi.rcWork.bottom-mi.rcWork.top-80;if(rc.bottom>maxh){rc.bottom=maxh;rc.right=maxh*4/3;}AdjustWindowRect(&rc,oldStyle,oldMenu!=nullptr);desired={mi.rcWork.left+40,mi.rcWork.top+30,mi.rcWork.left+40+rc.right-rc.left,mi.rcWork.top+30+rc.bottom-rc.top};SetWindowPos(game,HWND_NOTOPMOST,probe?-20000:desired.left,probe?-20000:desired.top,rc.right-rc.left,rc.bottom-rc.top,SWP_FRAMECHANGED|SWP_NOACTIVATE|SWP_NOREDRAW);}
- if(perf&&logFile){fprintf(logFile,"perf_mode request=%d serial=%u winapi_ms=%.3f\n",full,pMode,Ms(tmode));fflush(logFile);}GetWindowRect(game,&lastModeRect);lastModeMonitor=modeMonitor;lastMonitorRect=mi.rcMonitor;if(fcOpen&&fcWindow){RECT cr{};GetClientRect(game,&cr);MoveWindow(fcWindow,0,0,cr.right,cr.bottom,TRUE);}SyncReviewButton();SyncQualityButton();SyncConfigButtons();FitMovie();InvalidateRect(game,nullptr,FALSE);if(probe)SetTimer(game,0x4844,2500,ProbeTimer);if(logFile){auto v=Viewport(game);RECT cr{};GetClientRect(game,&cr);fprintf(logFile,"mode full=%d viewport=%d,%d,%d,%d physical=%ldx%ld monitor=%ld,%ld,%ld,%ld cg4k=%d\n",full,v.x,v.y,v.w,v.h,cr.right,cr.bottom,mi.rcMonitor.left,mi.rcMonitor.top,mi.rcMonitor.right,mi.rcMonitor.bottom,cg4k);fflush(logFile);}}
+ if(perf&&logFile){fprintf(logFile,"perf_mode request=%d serial=%u winapi_ms=%.3f\n",full,pMode,Ms(tmode));fflush(logFile);}GetWindowRect(game,&lastModeRect);lastModeMonitor=modeMonitor;lastMonitorRect=mi.rcMonitor;if(gpuOn)GpuSyncCanvas(game);if(fcOpen&&fcWindow){RECT cr{};GetClientRect(game,&cr);MoveWindow(fcWindow,0,0,cr.right,cr.bottom,TRUE);}SyncReviewButton();SyncQualityButton();SyncConfigButtons();FitMovie();InvalidateRect(game,nullptr,FALSE);if(probe)SetTimer(game,0x4844,2500,ProbeTimer);if(logFile){auto v=Viewport(game);RECT cr{};GetClientRect(game,&cr);fprintf(logFile,"mode full=%d viewport=%d,%d,%d,%d physical=%ldx%ld monitor=%ld,%ld,%ld,%ld cg4k=%d\n",full,v.x,v.y,v.w,v.h,cr.right,cr.bottom,mi.rcMonitor.left,mi.rcMonitor.top,mi.rcMonitor.right,mi.rcMonitor.bottom,cg4k);fflush(logFile);}}
 // Engine/user mode requests own the one-shot startup override; display refits must not consume it.
 static void __cdecl Mode(int full){ApplyDisplayMode(full,true);}
 // Refit after a display-mode change. Defer until the current Windows message has
@@ -654,20 +963,28 @@ static void ProbeConfig(){
 static BOOL WINAPI WindowShow(HWND h,int cmd){if(probe&&h==Game())cmd=SW_HIDE;return ShowWindow(h,cmd);}
 #include "scaled_present.inc"
 #include "defer.inc"
-static int WINAPI Present(HDC dc,int dx,int dy,int dw,int dh,int sx,int sy,int sw,int sh,const void* bits,const BITMAPINFO* info,UINT usage,DWORD rop){Init();Bitmap* b=*(Bitmap**)0x56a6a8;HWND hwnd=WindowFromDC(dc);if(probe&&logFile){fprintf(logFile,"present attempt hwnd=%p game=%p bits=%p main=%p valid=%d\n",hwnd,Game(),bits,b?b->pixels:nullptr,Valid(b));fflush(logFile);}if(!Valid(b)||bits!=b->pixels||hwnd!=Game())return StretchDIBits(dc,dx,dy,dw,dh,sx,sy,sw,sh,bits,info,usage,rop);
- HitchFrame();FinishFrame();if(cproto::Covered()){frames++;return dh;}   // the new 연표 is over it: nothing of it shows
- LARGE_INTEGER t0,t1;QueryPerformanceCounter(&t0);nesting++;Shadow*s=nullptr;try{s=Get(b,{0,0,b->w,b->h},true);}catch(const std::bad_alloc&){}nesting--;auto tget=Now();auto v=Viewport(hwnd);RECT cr{};GetClientRect(hwnd,&cr);HBRUSH black=(HBRUSH)GetStockObject(BLACK_BRUSH);RECT bars[4]={{0,0,v.x,cr.bottom},{v.x+v.w,0,cr.right,cr.bottom},{0,0,cr.right,v.y},{0,v.y+v.h,cr.right,cr.bottom}};for(auto& r:bars)if(r.right>r.left&&r.bottom>r.top)FillRect(dc,&r,black);
- SetStretchBltMode(dc,HALFTONE);SetBrushOrgEx(dc,0,0,nullptr);int result;
- // Source/crop coordinates and screen shake stay in logical units until this boundary.
+static int WINAPI Present(HDC dc,int dx,int dy,int dw,int dh,int sx,int sy,int sw,int sh,const void* bits,const BITMAPINFO* info,UINT usage,DWORD rop){Init();Bitmap* b=*(Bitmap**)0x56a6a8;HWND hwnd=WindowFromDC(dc);if(probe&&logFile){fprintf(logFile,"present attempt hwnd=%p game=%p bits=%p main=%p valid=%d\n",hwnd,Game(),bits,b?b->pixels:nullptr,Valid(b));LogFlush();}if(!Valid(b)||bits!=b->pixels||hwnd!=Game())return StretchDIBits(dc,dx,dy,dw,dh,sx,sy,sw,sh,bits,info,usage,rop);
+ HitchFrame();FinishFrame();if(cproto::Covered()||(flowFast.value!=0&&fcCover)){frames++;return dh;}   // covered by 연표 or fast-jump cover
+ LARGE_INTEGER t0,t1;QueryPerformanceCounter(&t0);nesting++;Shadow*s=nullptr;try{s=Get(b,{0,0,b->w,b->h},true);}catch(const std::bad_alloc&){}nesting--;auto tget=Now();auto v=Viewport(hwnd);RECT cr{};GetClientRect(hwnd,&cr);
  int x=v.x+MulDiv(dx,v.w,800),y=v.y+MulDiv(dy,v.h,600),w=MulDiv(dw,v.w,800),h=MulDiv(dh,v.h,600);
- if(s&&ScaledPresent(dc,x,y,w,h,sx,sy,sw,sh,s,usage,rop,&result)){}else if(s)result=StretchDIBits(dc,x,y,w,h,sx*4,sy*4,sw*4,sh*4,s->pixels.data(),&s->info,usage,rop);else result=StretchDIBits(dc,x,y,w,h,sx,sy,sw,sh,bits,info,usage,rop);
+ int result=dh;
+ if(gpuOn&&s&&s->gMain.Valid()&&rop==SRCCOPY&&GpuPresentFrame(hwnd,x,y,w,h,sx,sy,sw,sh,s->gMain)){
+  result=dh;
+ }else{
+  HBRUSH black=(HBRUSH)GetStockObject(BLACK_BRUSH);RECT bars[4]={{0,0,v.x,cr.bottom},{v.x+v.w,0,cr.right,cr.bottom},{0,0,cr.right,v.y},{0,v.y+v.h,cr.right,cr.bottom}};for(auto& r:bars)if(r.right>r.left&&r.bottom>r.top)FillRect(dc,&r,black);
+  SetStretchBltMode(dc,HALFTONE);SetBrushOrgEx(dc,0,0,nullptr);
+  if(gpuOn&&s&&s->gMain.Valid()&&s->pixels.empty()){GpuReadback(s->gMain,s->pixels,s->b.pitch);s->b.pixels=s->pixels.data();}
+  if(s&&!s->pixels.empty()&&ScaledPresent(dc,x,y,w,h,sx,sy,sw,sh,s,usage,rop,&result)){}else if(s&&!s->pixels.empty())result=StretchDIBits(dc,x,y,w,h,sx*4,sy*4,sw*4,sh*4,s->pixels.data(),&s->info,usage,rop);else result=StretchDIBits(dc,x,y,w,h,sx,sy,sw,sh,bits,info,usage,rop);
+ }
  QueryPerformanceCounter(&t1);if(hitch)hGdiMs+=1000.0*(t1.QuadPart-tget)/freq.QuadPart;if(perf&&logFile){fprintf(logFile,"perf_present seq=%u total_ms=%.3f sync_ms=%.3f gdi_ms=%.3f nearest_ms=%.3f decode_ms=%.3f compose_ms=%.3f assets=%llu blits=%llu\n",++pPresent,1000.0*(t1.QuadPart-t0.QuadPart)/freq.QuadPart,1000.0*(tget-t0.QuadPart)/freq.QuadPart,1000.0*(t1.QuadPart-tget)/freq.QuadPart,pNearest,pDecode,pCompose,loads,blits);
    {double by[5]{};int n[5]{};const char*kinds="CSAMT";for(auto&e:blitStats){int k=int(strchr(kinds,e.kind)-kinds);by[k]+=e.ms;n[k]++;}std::sort(blitStats.begin(),blitStats.end(),[](const BlitStat&p,const BlitStat&q){return p.ms>q.ms;});
     fprintf(logFile,"perf_blits C=%d/%.2f S=%d/%.2f A=%d/%.2f M=%d/%.2f T=%d/%.2f top=",n[0],by[0],n[1],by[1],n[2],by[2],n[3],by[3],n[4],by[4]);for(size_t i=0;i<blitStats.size()&&i<6;i++)fprintf(logFile,"%c:%dx%d:%.2f ",blitStats[i].kind,blitStats[i].w,blitStats[i].h,blitStats[i].ms);fprintf(logFile,"\n");blitStats.clear();}
-   fflush(logFile);hDecodeDone+=pDecode;hNearestDone+=pNearest;hComposeDone+=pCompose;pNearest=pDecode=pCompose=0;}if(frames==1||frames%600==0)CrashlogInstall();frames++;if(logFile&&(frames==1||frames%300==0)){fprintf(logFile,"frame=%llu assets=%llu blits=%llu memory=%llu fallback_pixels=%llu present_ms=%.2f physical=%dx%d\n",frames,loads,blits,used,fallbackPixels,1000.0*(t1.QuadPart-t0.QuadPart)/freq.QuadPart,cr.right,cr.bottom);fflush(logFile);}
+   fflush(logFile);hDecodeDone+=pDecode;hNearestDone+=pNearest;hComposeDone+=pCompose;pNearest=pDecode=pCompose=0;}if(frames==1||frames%600==0)CrashlogInstall();frames++;if(logFile&&(frames==1||frames%300==0)){fprintf(logFile,"frame=%llu assets=%llu blits=%llu memory=%llu fallback_pixels=%llu present_ms=%.2f physical=%dx%d gpu=%d\n",frames,loads,blits,used,fallbackPixels,1000.0*(t1.QuadPart-t0.QuadPart)/freq.QuadPart,cr.right,cr.bottom,int(gpuOn));fflush(logFile);}
  // LRU eviction is only between operations; live local Shadow pointers are never evicted.
- while(used>768ull*1024*1024&&shadows.size()>1){auto victim=shadows.end();for(auto it=shadows.begin();it!=shadows.end();++it)if(it->first!=b&&it->second->alternate.empty()&&!it->second->job&&(victim==shadows.end()||it->second->age<victim->second->age))victim=it;if(victim==shadows.end())break;ForgetShadow(victim->first);}return result;}
-static void DumpProbe(Bitmap*b){if(perf)return;if(GetEnvironmentVariableW(L"RECON_FLOW_PROBE",nullptr,0)&&(flowMark.value<=0||probeShots>=1||GetTickCount64()-flowArriveTick<2500))return;if(!probe||(loads==0&&!GetEnvironmentVariableW(L"RECON_FLOW_PROBE",nullptr,0))||probeShots>=12||GetTickCount64()-probeTime<2000)return;probeTime=GetTickCount64();SettleAll();auto s=Get(b,{0,0,b->w,b->h},true);if(!s)return;wchar_t dir[MAX_PATH],path[MAX_PATH];swprintf_s(dir,L"%s\\qa",root);CreateDirectoryW(dir,nullptr);swprintf_s(path,L"%s\\probe-%02u.bmp",dir,probeShots++);FILE*f=nullptr;if(_wfopen_s(&f,path,L"wb")||!f)return;BITMAPFILEHEADER head{};head.bfType=0x4d42;head.bfOffBits=sizeof(head)+sizeof(BITMAPINFOHEADER);head.bfSize=head.bfOffBits+DWORD(s->pixels.size());fwrite(&head,sizeof(head),1,f);fwrite(&s->info.bmiHeader,sizeof(BITMAPINFOHEADER),1,f);fwrite(s->pixels.data(),1,s->pixels.size(),f);fclose(f);if(logFile){fprintf(logFile,"probe shot=%u assets=%llu blits=%llu memory=%llu\n",probeShots,loads,blits,used);fflush(logFile);}}
+ while(!gpuOn&&used>768ull*1024*1024&&shadows.size()>1){auto victim=shadows.end();for(auto it=shadows.begin();it!=shadows.end();++it)if(it->first!=b&&!HasAlt(it->second.get())&&!it->second->job&&(victim==shadows.end()||it->second->age<victim->second->age))victim=it;if(victim==shadows.end())break;ForgetShadow(victim->first);}return result;}
+static void DumpProbe(Bitmap*b){if(perf)return;if(GetEnvironmentVariableW(L"RECON_FLOW_PROBE",nullptr,0)&&(flowMark.value<=0||probeShots>=1||GetTickCount64()-flowArriveTick<2500))return;if(!probe||(loads==0&&!GetEnvironmentVariableW(L"RECON_FLOW_PROBE",nullptr,0))||probeShots>=12||GetTickCount64()-probeTime<2000)return;probeTime=GetTickCount64();SettleAll();auto s=Get(b,{0,0,b->w,b->h},true);if(!s)return;
+ if(gpuOn&&s->gMain.Valid()){GpuReadback(s->gMain,s->pixels,s->b.pitch);s->b.pixels=s->pixels.data();}
+ wchar_t dir[MAX_PATH],path[MAX_PATH];swprintf_s(dir,L"%s\\qa",root);CreateDirectoryW(dir,nullptr);swprintf_s(path,L"%s\\probe-%02u.bmp",dir,probeShots++);FILE*f=nullptr;if(_wfopen_s(&f,path,L"wb")||!f)return;BITMAPFILEHEADER head{};head.bfType=0x4d42;head.bfOffBits=sizeof(head)+sizeof(BITMAPINFOHEADER);head.bfSize=head.bfOffBits+DWORD(s->pixels.size());fwrite(&head,sizeof(head),1,f);fwrite(&s->info.bmiHeader,sizeof(BITMAPINFOHEADER),1,f);fwrite(s->pixels.data(),1,s->pixels.size(),f);fclose(f);if(logFile){fprintf(logFile,"probe shot=%u assets=%llu blits=%llu memory=%llu\n",probeShots,loads,blits,used);fflush(logFile);}}
 using RenderFn=void(__cdecl*)();static RenderFn oldRender;static void __cdecl Render(){ApplyCG();oldRender();SyncReviewButton();SyncQualityButton();SyncConfigButtons();if(probe){Bitmap*b=*(Bitmap**)0x56a6a8;if(Valid(b)){nesting++;try{DumpProbe(b);}catch(const std::bad_alloc&){}nesting--;}}}
 static void ProbeCoordinates(){ int failures=0;for(int x=0;x<800;x++){POINT p{x,200};ToScreen(Game(),&p);ToClient(Game(),&p);if(p.x!=x||p.y!=200)failures++;}for(int y=0;y<600;y++){POINT p{200,y};ToScreen(Game(),&p);ToClient(Game(),&p);if(p.x!=200||p.y!=y)failures++;}if(logFile){auto v=Viewport(Game());fprintf(logFile,"probe coordinates samples=1400 failures=%d viewport=%d,%d,%d,%d\n",failures,v.x,v.y,v.w,v.h);fflush(logFile);}
  // the chronicle's drag box exactly as the engine builds it (0x42ccca): ClientToScreen(0,0) + (800-1, 600-1)
@@ -675,7 +992,7 @@ static void ProbeCoordinates(){ int failures=0;for(int x=0;x<800;x++){POINT p{x,
 }
 static void ProbeAssets(){
  const char* names[]={"title1_off.rct","title1_on.rct","title1_push.rct","title2_off.rct","title2_on.rct","title2_push.rct","title3_off.rct","title3_on.rct","title3_push.rct","bg_140b.rct","bg_240d.rct","bg_431a.rct","ev114.rct"};
- if(!probeNative)for(auto n:names){Bitmap*a=LoadDirect(n);Bitmap*b=((Bitmap*(__cdecl*)(int,int,int))0x43b140)(a->w,a->h,0);Box box{0,0,a->w,a->h};Copy(a,&box,b,&box);auto sa=shadows.find(a),sb=shadows.find(b);bool ok=sa!=shadows.end()&&sb!=shadows.end()&&sa->second->pixels==sb->second->pixels;if(logFile){fprintf(logFile,"probe asset_copy %s %s\n",n,ok?"PASS":"FAIL");fflush(logFile);}Free(b,0);Free(a,0);}
+ if(!probeNative)for(auto n:names){Bitmap*a=LoadDirect(n);Bitmap*b=((Bitmap*(__cdecl*)(int,int,int))0x43b140)(a->w,a->h,0);Box box{0,0,a->w,a->h};Copy(a,&box,b,&box);auto sa=shadows.find(a),sb=shadows.find(b);if(gpuOn&&sa!=shadows.end()&&sb!=shadows.end()){GpuReadback(sa->second->gMain,sa->second->pixels,sa->second->b.pitch);GpuReadback(sb->second->gMain,sb->second->pixels,sb->second->b.pitch);}bool ok=sa!=shadows.end()&&sb!=shadows.end()&&sa->second->pixels==sb->second->pixels;if(logFile){fprintf(logFile,"probe asset_copy %s %s\n",n,ok?"PASS":"FAIL");fflush(logFile);}Free(b,0);Free(a,0);}
  if(probeNative){Mode(0);ProbeCoordinates();Mode(1);}ProbeCoordinates();
 }
 static void CALLBACK ProbeTimer(HWND hwnd,UINT,UINT_PTR,DWORD){if(perf)return;SettleAll();ProbeExactCompare();Bitmap*b=*(Bitmap**)0x56a6a8;if(!Valid(b)||(!loads&&!GetEnvironmentVariableW(L"RECON_FLOW_PROBE",nullptr,0)))return;if(reviewProbe)ProbeReview();if(inputProbe)ProbeInput();if(configProbe)ProbeConfig();static bool assetTested=false;if(!assetTested){assetTested=true;if(!GetEnvironmentVariableW(L"RECON_FLOW_PROBE",nullptr,0)&&!reviewProbe&&!inputProbe&&!configProbe)ProbeAssets();}nesting++;try{DumpProbe(b);}catch(const std::bad_alloc&){}nesting--;HDC dc=GetDC(hwnd);if(dc){Present(dc,0,0,800,600,0,0,800,600,b->pixels,b->info,DIB_RGB_COLORS,SRCCOPY);ReleaseDC(hwnd,dc);}if(probeShots>=12&&!configProbe)KillTimer(hwnd,0x4844);}
@@ -685,7 +1002,9 @@ static void CALLBACK ProbeTimer(HWND hwnd,UINT,UINT_PTR,DWORD){if(perf)return;Se
 // worst are saved as qa\lines-<n>.bmp (4x) with their 1x bitmap widened (qa\lines-<n>-1x.bmp).
 static void ShadowLineAudit(){
  SettleAll();struct Hit{Bitmap*b;Shadow*s;uint64_t n;int x0,y0,x1,y1;};std::vector<Hit> hits;
- for(auto& [b,sp]:shadows){Shadow*s=sp.get();if(!Valid(b)||b->format||s->pixels.empty()||s->b.w!=b->w*4||s->b.h!=b->h*4)continue;
+ for(auto& [b,sp]:shadows){Shadow*s=sp.get();if(!Valid(b)||b->format||s->b.w!=b->w*4||s->b.h!=b->h*4)continue;
+  if(gpuOn&&s->gMain.Valid()){GpuReadback(s->gMain,s->pixels,s->b.pitch);s->b.pixels=s->pixels.data();}
+  if(s->pixels.empty())continue;
   Hit h{b,s,0,INT_MAX,INT_MAX,-1,-1};const int W=s->b.w,H=s->b.h,P=s->b.pitch;auto L=[&](const unsigned char*p){return (p[0]*29+p[1]*150+p[2]*77)>>8;};
   for(int y=2;y<H-2;y++){const unsigned char*r=s->pixels.data()+size_t(y)*P;const unsigned char*r1=b->pixels+size_t(y>>2)*b->pitch;
    for(int x=2;x<W-2;x++){int l4=L(r+x*3),l1=L(r1+(x>>2)*3);if(l4>l1-48)continue;
@@ -726,7 +1045,7 @@ static void PerfCommand(HWND hwnd,WPARAM op){
  if(op==1||op==2){Mode(op==1);return;}
  Bitmap*b=*(Bitmap**)0x56a6a8;if(!Valid(b))return;
  if(op==3){HDC screen=GetDC(hwnd);HDC dc=CreateCompatibleDC(screen);BITMAPINFO bi{};bi.bmiHeader={sizeof(BITMAPINFOHEADER),4096,-2160,1,32,BI_RGB};void* p=nullptr;HBITMAP bm=CreateDIBSection(dc,&bi,DIB_RGB_COLORS,&p,nullptr,0);auto prev=SelectObject(dc,bm);
- auto v=Viewport(hwnd);auto s=Get(b,{0,0,b->w,b->h},true);for(int i=0;i<8;i++){auto t=Now();Get(b,{0,0,b->w,b->h},true);double sync=Ms(t);t=Now();SetStretchBltMode(dc,HALFTONE);int result=0;ScaledPresent(dc,0,0,v.w,v.h,0,0,b->w,b->h,s,DIB_RGB_COLORS,SRCCOPY,&result);GdiFlush();fprintf(logFile,"perf_dib full=%d sync_ms=%.3f gdi_ms=%.3f\n",fullscreen,sync,Ms(t));}SelectObject(dc,prev);DeleteObject(bm);DeleteDC(dc);ReleaseDC(hwnd,screen);fflush(logFile);}
+ auto v=Viewport(hwnd);auto s=Get(b,{0,0,b->w,b->h},true);if(gpuOn&&s&&s->gMain.Valid()){GpuReadback(s->gMain,s->pixels,s->b.pitch);s->b.pixels=s->pixels.data();}for(int i=0;i<8;i++){auto t=Now();Get(b,{0,0,b->w,b->h},true);double sync=Ms(t);t=Now();SetStretchBltMode(dc,HALFTONE);int result=0;ScaledPresent(dc,0,0,v.w,v.h,0,0,b->w,b->h,s,DIB_RGB_COLORS,SRCCOPY,&result);GdiFlush();fprintf(logFile,"perf_dib full=%d sync_ms=%.3f gdi_ms=%.3f\n",fullscreen,sync,Ms(t));}SelectObject(dc,prev);DeleteObject(bm);DeleteDC(dc);ReleaseDC(hwnd,screen);fflush(logFile);}
 }
 #include "text4k.inc"
 #include "chronicle_proto.inc"
@@ -748,7 +1067,7 @@ static bool Install(){
  if(GetEnvironmentVariableW(L"RECON_HITCH",nullptr,0)>0){*(void**)0x4740b0=(void*)HitchSleep;*(void**)0x4740e8=(void*)HitchRead;}   // hitch.inc: the game thread's sleeps and file reads
  for(unsigned i=0;i<pageCount;i++){DWORD ignored;VirtualProtect((void*)pages[i],4096,protections[i],&ignored);}return true;}
 BOOL WINAPI DllMain(HINSTANCE, DWORD reason,LPVOID reserved){if(reason==DLL_PROCESS_ATTACH){if(!Install())return FALSE;}
- if(reason==DLL_PROCESS_DETACH&&reserved)cproto::Abandon();   // the game is closing: the prototype's objects are kept, not released under the loader lock
+ if(reason==DLL_PROCESS_DETACH&&reserved){cproto::Abandon();FCAbandon();}   // the game is closing: COM objects are kept, not released under the loader lock
  return TRUE;}
 
 

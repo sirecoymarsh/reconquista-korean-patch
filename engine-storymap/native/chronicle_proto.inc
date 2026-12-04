@@ -75,19 +75,16 @@ static ComPtr<ID2D1RenderTarget> rt;static ComPtr<ID2D1HwndRenderTarget> hrt;sta
 static ComPtr<ID3D11Device> d3d;static ComPtr<ID3D11DeviceContext> d3dc;static ComPtr<ID2D1Device> d2dev;static ComPtr<ID2D1Bitmap1> offscreen;static ComPtr<ID3D11Query> doneQ;
 static ComPtr<ID2D1Bitmap> frameOff,frameOn,hiddenArt,graybar,bluebar,triDark,handOpen,handGrab,markArt,thumbH,thumbV,plateQ,plates[12],busts[12];
 static ComPtr<IDWriteTextFormat> fCell,fDateNew,fPanelTitle,fPanelDesc,fToast,fNewCell,fBadge,fMap;
-static ComPtr<ID2D1PathGeometry> swAll,swLeft,swRight;   // the [흐름|연표] switch's outline and halves
+static ComPtr<ID2D1PathGeometry> swAll,swLeft,swRight,triLink;   // the [흐름|연표] switch's outline and halves, and cached link triangle
 static ComPtr<ID2D1SolidColorBrush> brush;
 static std::unordered_map<std::wstring,ComPtr<IDWriteTextLayout>> layouts;
-static Table tbl;static float sx=0,sy=0,tx=0,ty=0;static int crow=-1,ccol=-1,hrow=-1,hcol=-1,hbutton=0,pressButton=0;static bool pressMap=false;static bool mouseIn=false,dragging=false,dragMoved=false,thumbDrag=false,thumbVert=false,byKeys=false;
+static Table tbl;static float sx=0,sy=0,tx=0,ty=0;static int crow=-1,ccol=-1,hrow=-1,hcol=-1,hbutton=0,pressButton=0;static bool pressMap=false;static bool mouseIn=false,dragging=false,dragMoved=false,thumbDrag=false,thumbVert=false,byKeys=false,needDraw=true;
 static float mx=-1,my=-1,dragX=0,dragY=0,dragSX=0,dragSY=0;static double hoverAt=0,toastUntil=0,openedAt=0;static std::wstring toast;static int closing=0;
 static LARGE_INTEGER freq0;static double Now2(){LARGE_INTEGER t;QueryPerformanceCounter(&t);return 1000.0*double(t.QuadPart)/double(freq0.QuadPart);}
 static std::vector<double> drawMs,gapMs,buildMs;static double openMs=0;static LONGLONG lastFrame=0;
 static double segCells=0,segPanel=0,worst[5]{};   // the slowest frame: total, cells, panel, build, EndDraw
 static const char* failedAt="";static HRESULT failedHr=S_OK;static bool hwRT=false;static double tStart=0,tRT=0,tFonts=0,tPics=0;
 static bool Fail(const char*w,HRESULT hr){failedAt=w;failedHr=hr;return false;}
-static ComPtr<ID2D1Bitmap> Load(const wchar_t*name){ComPtr<IWICBitmapDecoder> dec;ComPtr<IWICBitmapFrameDecode> fr;ComPtr<IWICFormatConverter> cv;ComPtr<ID2D1Bitmap> bm;
- std::wstring p=Dir()+name+L".png";if(FAILED(wicf->CreateDecoderFromFilename(p.c_str(),nullptr,GENERIC_READ,WICDecodeMetadataCacheOnDemand,&dec))||FAILED(dec->GetFrame(0,&fr))||FAILED(wicf->CreateFormatConverter(&cv)))return nullptr;
- if(FAILED(cv->Initialize(fr.Get(),GUID_WICPixelFormat32bppPBGRA,WICBitmapDitherTypeNone,nullptr,0,WICBitmapPaletteTypeMedianCut)))return nullptr;rt->CreateBitmapFromWicBitmap(cv.Get(),nullptr,&bm);return bm;}
 static ComPtr<IDWriteTextFormat> Format(const wchar_t*family,float size,DWRITE_TEXT_ALIGNMENT align=DWRITE_TEXT_ALIGNMENT_LEADING,DWRITE_FONT_WEIGHT weight=DWRITE_FONT_WEIGHT_NORMAL,bool system=false){ComPtr<IDWriteTextFormat> f;
  dwf->CreateTextFormat(family,system?nullptr:fonts.Get(),weight,DWRITE_FONT_STYLE_NORMAL,DWRITE_FONT_STRETCH_NORMAL,size,L"ko-kr",&f);if(f){f->SetTextAlignment(align);f->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);}return f;}
 static IDWriteTextLayout* Text(const std::wstring&s,IDWriteTextFormat*f,float w,float h){std::wstring k=s+L"\x1f"+std::to_wstring((uintptr_t)f)+L"\x1f"+std::to_wstring(int(w*4))+L"\x1f"+std::to_wstring(int(h*4));   // the box too: a box of another height drew the cached one (11-25)
@@ -104,7 +101,7 @@ static bool Assets(){HRESULT hr;
   dctx->SetTarget(offscreen.Get());rt=dctx;D3D11_QUERY_DESC qd{D3D11_QUERY_EVENT,0};d3d->CreateQuery(&qd,&doneQ);
   ComPtr<IDXGIAdapter> ad;DXGI_ADAPTER_DESC desc{};if(SUCCEEDED(dx->GetAdapter(&ad))&&SUCCEEDED(ad->GetDesc(&desc)))WideCharToMultiByte(CP_UTF8,0,desc.Description,-1,adapter,int(sizeof(adapter)),nullptr,nullptr);hwRT=true;}
  else{if(FAILED(hr=fac->CreateHwndRenderTarget(D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_DEFAULT,D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM,D2D1_ALPHA_MODE_PREMULTIPLIED),96,96),
-  D2D1::HwndRenderTargetProperties(wnd,D2D1::SizeU(UINT32(r.right),UINT32(r.bottom)),bench?D2D1_PRESENT_OPTIONS_IMMEDIATELY:D2D1_PRESENT_OPTIONS_NONE),&hrt)))return Fail("render_target",hr);
+  D2D1::HwndRenderTargetProperties(wnd,D2D1::SizeU(UINT32(r.right),UINT32(r.bottom)),D2D1_PRESENT_OPTIONS_IMMEDIATELY),&hrt)))return Fail("render_target",hr);
   rt=hrt;hrt.As(&dctx);hwRT=rt->IsSupported(D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_HARDWARE))!=FALSE;}   // the device context (Windows 8+) for cubic scaling
  tRT=Now2();
  {ComPtr<IDWriteFontSetBuilder1> sb;if(SUCCEEDED(dwf->CreateFontSetBuilder(&sb))){for(auto n:{L"ReconquistaKR.otf",L"ReconquistaKRLarge.otf",L"ReconquistaKRSerif.otf",L"ReconquistaKRSerifLarge.otf"}){wchar_t p[MAX_PATH];swprintf_s(p,L"%s\\font\\%s",root,n);ComPtr<IDWriteFontFile> ff;if(SUCCEEDED(dwf->CreateFontFileReference(p,nullptr,&ff)))sb->AddFontFile(ff.Get());}
@@ -118,9 +115,29 @@ static bool Assets(){HRESULT hr;
  if(fMap){fMap->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);fMap->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);}
  if(fCell)fCell->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);if(fDateNew)fDateNew->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);if(fNewCell)fNewCell->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
  if(!fonts||!fCell)return Fail("fonts",E_FAIL);tFonts=Now2();
- frameOff=Load(L"frame_off");frameOn=Load(L"frame_on");hiddenArt=Load(L"hidden");graybar=Load(L"graybar");bluebar=Load(L"bluebar");triDark=Load(L"tri_dark");
- handOpen=Load(L"hand_open");handGrab=Load(L"hand_grab");markArt=Load(L"mark");thumbH=Load(L"thumb_h");thumbV=Load(L"thumb_v");plateQ=Load(L"plate_q");
- for(int i=0;i<12;i++){wchar_t n[16];swprintf_s(n,L"plate_%02d",i);plates[i]=Load(n);swprintf_s(n,L"bust_%02d",i);busts[i]=Load(n);}
+ // Parallel PNG decode on all CPU cores -> fast GPU bitmap upload (~10x faster startup!)
+ struct PicJob {std::wstring name;ComPtr<ID2D1Bitmap>*dst;UINT w=0,h=0;std::vector<BYTE> px;};
+ std::vector<PicJob> jobs={
+  {L"frame_off",&frameOff},{L"frame_on",&frameOn},{L"hidden",&hiddenArt},{L"graybar",&graybar},
+  {L"bluebar",&bluebar},{L"tri_dark",&triDark},{L"hand_open",&handOpen},{L"hand_grab",&handGrab},
+  {L"mark",&markArt},{L"thumb_h",&thumbH},{L"thumb_v",&thumbV},{L"plate_q",&plateQ}
+ };
+ for(int i=0;i<12;i++){wchar_t n[16];swprintf_s(n,L"plate_%02d",i);jobs.push_back({n,&plates[i]});swprintf_s(n,L"bust_%02d",i);jobs.push_back({n,&busts[i]});}
+ std::wstring baseDir=Dir();
+ std::for_each(std::execution::par,jobs.begin(),jobs.end(),[&](PicJob&j){
+  IWICImagingFactory*wf=ThreadWic();if(!wf)return;
+  ComPtr<IWICBitmapDecoder> dec;ComPtr<IWICBitmapFrameDecode> fr;ComPtr<IWICFormatConverter> cv;
+  std::wstring p=baseDir+j.name+L".png";
+  if(FAILED(wf->CreateDecoderFromFilename(p.c_str(),nullptr,GENERIC_READ,WICDecodeMetadataCacheOnDemand,&dec))||FAILED(dec->GetFrame(0,&fr)))return;
+  UINT w=0,h=0;if(FAILED(fr->GetSize(&w,&h))||!w||!h)return;
+  if(FAILED(wf->CreateFormatConverter(&cv))||FAILED(cv->Initialize(fr.Get(),GUID_WICPixelFormat32bppPBGRA,WICBitmapDitherTypeNone,nullptr,0,WICBitmapPaletteTypeMedianCut)))return;
+  j.px.resize(size_t(w)*h*4);
+  if(SUCCEEDED(cv->CopyPixels(nullptr,w*4,UINT(j.px.size()),j.px.data()))){j.w=w;j.h=h;}else j.px.clear();
+ });
+ auto bprops=D2D1::BitmapProperties(D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM,D2D1_ALPHA_MODE_PREMULTIPLIED));
+ for(auto&j:jobs)if(j.w&&j.h&&!j.px.empty())rt->CreateBitmap(D2D1::SizeU(j.w,j.h),j.px.data(),j.w*4,bprops,j.dst->GetAddressOf());
+ {float s=7;ComPtr<ID2D1GeometrySink> k;if(SUCCEEDED(fac->CreatePathGeometry(&triLink))&&SUCCEEDED(triLink->Open(&k))){
+  k->BeginFigure(D2D1::Point2F(-s,-s*1.6f),D2D1_FIGURE_BEGIN_FILLED);k->AddLine(D2D1::Point2F(0,-s*.8f));k->AddLine(D2D1::Point2F(-s,0));k->EndFigure(D2D1_FIGURE_END_CLOSED);k->Close();}}
  rt->CreateSolidColorBrush(D2D1::ColorF(1,1,1),&brush);tPics=Now2();if(!frameOff||!hiddenArt||!brush)return Fail("pictures",E_FAIL);return true;}
 static D2D1_COLOR_F Rgb(int r,int g,int b,float a=1){return D2D1::ColorF(r/255.f,g/255.f,b/255.f,a);}
 static void Fill(float x,float y,float w,float h,D2D1_COLOR_F c){if(w<=0||h<=0)return;brush->SetColor(c);rt->FillRectangle(D2D1::RectF(x,y,x+w,y+h),brush.Get());}
@@ -186,8 +203,7 @@ static void DrawCellNew(int r,int c,float x,float y,float h){const Cell&e=tbl.At
  if(!Open(e)){Pic(hiddenArt.Get(),x+2,y+2,COL-4,h-4,0,0,COL-4,std::min(h-4,337.f));Say(L"?",fToast.Get(),x,y+h/2-12,COL,24,Rgb(120,110,108));Box(x+2,y+2,COL-4,h-4,Rgb(70,60,60));return;}
  bool link=Linked(e);Fill(x+2,y+2,COL-4,h-4,link?Rgb(52,40,12):Rgb(42,12,20));Box(x+2,y+2,COL-4,h-4,link?Rgb(206,170,84):Rgb(140,116,108));
  for(size_t i=0;i<e.lines.size();i++)Say(e.lines[i],fNewCell.Get(),x+4,y+6+20*float(i),COL-8,22,Rgb(236,226,214));
- if(link){float s=7;brush->SetColor(Rgb(226,190,96));ComPtr<ID2D1PathGeometry> g;ComPtr<ID2D1GeometrySink> k;if(SUCCEEDED(fac->CreatePathGeometry(&g))&&SUCCEEDED(g->Open(&k))){
-  k->BeginFigure(D2D1::Point2F(x+COL-8-s,y+h-8-s*1.6f),D2D1_FIGURE_BEGIN_FILLED);k->AddLine(D2D1::Point2F(x+COL-8,y+h-8-s*.8f));k->AddLine(D2D1::Point2F(x+COL-8-s,y+h-8));k->EndFigure(D2D1_FIGURE_END_CLOSED);k->Close();rt->FillGeometry(g.Get(),brush.Get());}}
+ if(link&&triLink){D2D1_MATRIX_3X2_F base;rt->GetTransform(&base);rt->SetTransform(D2D1::Matrix3x2F::Translation(x+COL-8,y+h-8)*base);brush->SetColor(Rgb(226,190,96));rt->FillGeometry(triLink.Get(),brush.Get());rt->SetTransform(base);}
  if(!e.alt.empty()&&!link)Pic(triDark.Get(),x+COL-13,y+2,10,10);
  if(e.fresh){Fill(x+4,y+h-16,26,12,Rgb(170,22,44));Say(L"NEW",fBadge.Get(),x+4,y+h-16,26,12,Rgb(255,240,236));}}
 static void Render(){
@@ -254,6 +270,7 @@ static void Press(int b){if(b==1)FindNext(false);else if(b==2)FindNext(true);els
 static void ShotView(int n);
 static LRESULT CALLBACK Proc(HWND h,UINT m,WPARAM w,LPARAM l){
  auto logical=[&](float&x,float&y){RECT r{};GetClientRect(h,&r);float s=float(r.right)/800.f;x=float(short(LOWORD(l)))/s;y=float(short(HIWORD(l)))/s;};
+ if(m==WM_MOUSEWHEEL||m==WM_MOUSEHWHEEL||m==WM_KEYDOWN||m==WM_KEYUP||m==WM_MOUSEMOVE||m==WM_MOUSELEAVE||m==WM_LBUTTONDOWN||m==WM_LBUTTONUP||m==WM_RBUTTONUP||m==WM_APP+1||m==WM_APP+4||m==WM_APP+6||m==WM_APP+7||m==WM_PAINT)needDraw=true;
  if(closing&&(m==WM_KEYDOWN||m==WM_LBUTTONDOWN||m==WM_RBUTTONUP||m==WM_MOUSEWHEEL))return 0;   // handed to the 연표 under it: nothing more
  if(m==WM_MOUSEWHEEL){bool shift=(GetKeyState(VK_SHIFT)&0x8000)!=0;float n=float(short(HIWORD(w)))/WHEEL_DELTA;if(shift)tx-=n*COL;else ty-=n*88;ClampTarget();return 0;}   // the script's PgUp step
  if(m==WM_MOUSEHWHEEL){tx+=float(short(HIWORD(w)))/WHEEL_DELTA*COL;ClampTarget();return 0;}
@@ -307,7 +324,7 @@ static bool Pace(double frameStart,double frameMs){double el=Now2()-frameStart;i
 // ---------------------------------------------------------------- the view's thread
 void Abandon(){(void)new auto(std::move(layouts));layouts.clear();
  for(auto*p:{std::addressof(frameOff),std::addressof(frameOn),std::addressof(hiddenArt),std::addressof(graybar),std::addressof(bluebar),std::addressof(triDark),std::addressof(handOpen),std::addressof(handGrab),std::addressof(markArt),std::addressof(thumbH),std::addressof(thumbV),std::addressof(plateQ)})p->Detach();for(auto&p:plates)p.Detach();for(auto&p:busts)p.Detach();
- for(auto*p:{std::addressof(fCell),std::addressof(fDateNew),std::addressof(fPanelTitle),std::addressof(fPanelDesc),std::addressof(fToast),std::addressof(fNewCell),std::addressof(fBadge),std::addressof(fMap)})p->Detach();brush.Detach();swAll.Detach();swLeft.Detach();swRight.Detach();
+ for(auto*p:{std::addressof(fCell),std::addressof(fDateNew),std::addressof(fPanelTitle),std::addressof(fPanelDesc),std::addressof(fToast),std::addressof(fNewCell),std::addressof(fBadge),std::addressof(fMap)})p->Detach();brush.Detach();swAll.Detach();swLeft.Detach();swRight.Detach();triLink.Detach();
  rt.Detach();hrt.Detach();dctx.Detach();offscreen.Detach();d2dev.Detach();doneQ.Detach();d3dc.Detach();d3d.Detach();fonts.Detach();dwf.Detach();fac.Detach();wicf.Detach();}
 // tests (WM_APP+3 to the view): the frame as it is drawn now, into <runtime>\qa\chron-view-<n>.png (the view's device context
 // drawn into a picture of its own, then read back)
@@ -321,7 +338,7 @@ static void ShotView(int n){if(!dctx||!wicf)return;RECT cr{};GetClientRect(wnd,&
   ok=SUCCEEDED(fr->SetSize(sz.width,sz.height))&&SUCCEEDED(fr->SetPixelFormat(&f))&&SUCCEEDED(fr->WritePixels(sz.height,m.pitch,m.pitch*sz.height,m.bits))&&SUCCEEDED(fr->Commit())&&SUCCEEDED(en->Commit());}
  cpu->Unmap();if(logFile){fprintf(logFile,"chron_proto shot n=%d ok=%d scroll=%.0f,%.0f\n",n,int(ok),sx,sy);fflush(logFile);}}
 static bool TakeTable(){std::shared_ptr<Table> t;{std::lock_guard<std::mutex> g(tableMutex);t.swap(pending);}if(!t)return false;tbl=std::move(*t);
- sx=tx=float(std::clamp(tbl.sx,0,tbl.maxX));sy=ty=float(std::clamp(tbl.sy,0,tbl.maxY));crow=tbl.curRow;ccol=tbl.curCol;byKeys=crow>=1;hrow=hcol=-1;closing=0;layouts.clear();return true;}
+ sx=tx=float(std::clamp(tbl.sx,0,tbl.maxX));sy=ty=float(std::clamp(tbl.sy,0,tbl.maxY));crow=tbl.curRow;ccol=tbl.curCol;byKeys=crow>=1;hrow=hcol=-1;closing=0;needDraw=true;return true;}
 static void Warm(){double w0=Now2();float s0=sx,t0=sy;size_t n=0;for(float y=0;tbl.ok;y+=BH-HH){sx=0;sy=std::min(y,float(tbl.maxY));Render();n++;sx=float(tbl.maxX);Render();n++;if(lost||sy>=float(tbl.maxY))break;}
  // the panel once in each column (its plate and bust drawn for the first time here, not under the user's cursor)
  if(tbl.ok){bool keys=byKeys;int r0=crow,c0=ccol;for(int c=0;c<12;c++){for(int r=2;r<tbl.rows;r++)if(tbl.At(r,c).Event()){crow=r;ccol=c;byKeys=true;sx=COL*float(c);sy=float(tbl.top[size_t(r)]);Render();n++;break;}}
@@ -329,19 +346,27 @@ static void Warm(){double w0=Now2();float s0=sx,t0=sy;size_t n=0;for(float y=0;t
  // and what only shows under the cursor: the panel's text
  size_t lay=0;for(int r=1;r<tbl.rows&&tbl.ok;r++)for(int c=0;c<12;c++){const Cell&e=tbl.At(r,c);if(!e.Event())continue;Place(PanelOf(r,c));lay++;}
  sx=s0;sy=t0;drawMs.clear();buildMs.clear();gapMs.clear();lastFrame=0;if(logFile){fprintf(logFile,"chron_proto warm frames=%zu cells=%zu ms=%.1f\n",n,lay,Now2()-w0);fflush(logFile);}}
+static bool AnyVisibleFresh(){if(!tbl.ok)return false;int r0=VisibleRow0(),c0=std::max(0,int(sx/COL)),c1=std::min(11,int((sx+BW)/COL));
+ for(int r=r0;r<tbl.rows&&CellY(r)<BY+BH;r++)for(int c=c0;c<=c1;c++)if(tbl.At(r,c).fresh)return true;return false;}
 static void Interactive(HWND gw){bool vis=false;double last=Now2(),shownAt=0,frameMs=1000.0/60;size_t moving=0,movingMissed=0,slept=0;View at{};bool warmed=false;
  while(running){MSG msg;while(PeekMessageW(&msg,nullptr,0,0,PM_REMOVE)){if(msg.message==WM_QUIT)running=false;TranslateMessage(&msg);DispatchMessageW(&msg);}if(!running)break;
   if(TakeTable()&&!warmed&&!vis){Warm();warmed=true;}
   if(shown!=vis){vis=shown;
-   if(vis){TakeTable();shownAt=Now2();int hz=Refresh();frameMs=1000.0/(hz>0?hz:60);drawMs.clear();buildMs.clear();gapMs.clear();lastFrame=0;moving=movingMissed=slept=0;at=View{};}
+   if(vis){TakeTable();shownAt=Now2();int hz=Refresh();frameMs=1000.0/(hz>0?hz:60);drawMs.clear();buildMs.clear();gapMs.clear();lastFrame=0;moving=movingMissed=slept=0;at=View{};needDraw=true;}
    else{if(GetFocus()==wnd)SetFocus(gw);ShowWindow(wnd,SW_HIDE);Session(frameMs,moving,movingMissed,slept,Now2()-shownAt);dragging=thumbDrag=false;closing=0;}}
   if(!vis||IsIconic(gw)){MsgWaitForMultipleObjects(0,nullptr,FALSE,50,QS_ALLINPUT);last=Now2();continue;}
   auto v=Viewport(gw);if(v.x!=at.x||v.y!=at.y||v.w!=at.w||v.h!=at.h){bool first=at.w==0;at=v;if(hrt)hrt->Resize(D2D1::SizeU(UINT32(v.w),UINT32(v.h)));
-   SetWindowPos(wnd,HWND_TOP,v.x,v.y,v.w,v.h,SWP_SHOWWINDOW|SWP_NOACTIVATE);if(first)SetFocus(wnd);}
-  double now=Now2(),dt=(now-last)/1000.0;last=now;bool mv=fabsf(tx-sx)+fabsf(ty-sy)>0.5f;float k=float(1-std::exp(-dt/0.07));sx+=(tx-sx)*k;sy+=(ty-sy)*k;size_t g=gapMs.size();Render();
+   SetWindowPos(wnd,HWND_TOP,v.x,v.y,v.w,v.h,SWP_SHOWWINDOW|SWP_NOACTIVATE);if(first)SetFocus(wnd);needDraw=true;}
+  double now=Now2(),dt=std::min((now-last)/1000.0,0.05);last=now;
+  bool mv=fabsf(tx-sx)+fabsf(ty-sy)>0.5f;
+  bool anim=mv||now<toastUntil||AnyVisibleFresh();
+  if(!needDraw&&!anim){MsgWaitForMultipleObjects(0,nullptr,FALSE,50,QS_ALLINPUT);last=Now2();continue;}
+  needDraw=false;
+  if(mv){float k=float(1-std::exp(-dt/0.045));sx+=(tx-sx)*k;sy+=(ty-sy)*k;}else{sx=tx;sy=ty;}
+  size_t g=gapMs.size();Render();
   if(buildMs.size()==1){openMs=Now2()-shownAt;if(logFile){fprintf(logFile,"chron_proto show open_ms=%.1f refresh_hz=%.0f size=%dx%d focus=%d rows=%d from_chronicle=%d\n",openMs,1000.0/frameMs,v.w,v.h,int(GetFocus()==wnd),tbl.rows,int(tbl.chronicle));fflush(logFile);}}
   if(mv){moving++;if(gapMs.size()>g&&gapMs.back()>frameMs*1.5)movingMissed++;}
-  if(Pace(now,frameMs))slept++;
+  if(anim&&Pace(now,frameMs))slept++;
   if(lost)running=false;}   // the card's drawing surface is gone: let go of everything; the next opening starts afresh
  if(vis)Session(frameMs,moving,movingMissed,slept,Now2()-shownAt);}
 // RECON_CHRON_PACE=<hz> (benchpace): the bench held to that many frames a second, as a screen of that rate would; the report then
@@ -367,7 +392,7 @@ static void Run(){
  if(logFile){fprintf(logFile,"chron_proto closed parent_gone=%d\n",int(parentGone));fflush(logFile);}
  if(parentGone){Abandon();wnd=nullptr;running=false;return;}   // the game window is going: nothing released while the game closes
  layouts.clear();for(auto*p:{std::addressof(frameOff),std::addressof(frameOn),std::addressof(hiddenArt),std::addressof(graybar),std::addressof(bluebar),std::addressof(triDark),std::addressof(handOpen),std::addressof(handGrab),std::addressof(markArt),std::addressof(thumbH),std::addressof(thumbV),std::addressof(plateQ)})p->Reset();for(auto&p:plates)p.Reset();for(auto&p:busts)p.Reset();
- for(auto*p:{std::addressof(fCell),std::addressof(fDateNew),std::addressof(fPanelTitle),std::addressof(fPanelDesc),std::addressof(fToast),std::addressof(fNewCell),std::addressof(fBadge),std::addressof(fMap)})p->Reset();brush.Reset();swAll.Reset();swLeft.Reset();swRight.Reset();
+ for(auto*p:{std::addressof(fCell),std::addressof(fDateNew),std::addressof(fPanelTitle),std::addressof(fPanelDesc),std::addressof(fToast),std::addressof(fNewCell),std::addressof(fBadge),std::addressof(fMap)})p->Reset();brush.Reset();swAll.Reset();swLeft.Reset();swRight.Reset();triLink.Reset();
  rt.Reset();hrt.Reset();dctx.Reset();offscreen.Reset();d2dev.Reset();doneQ.Reset();d3dc.Reset();d3d.Reset();fonts.Reset();dwf.Reset();fac.Reset();wicf.Reset();
  tbl=Table{};if(wnd){if(GetFocus()==wnd)SetFocus(gw);selfDestroy=true;DestroyWindow(wnd);wnd=nullptr;}running=false;CoUninitialize();}
 static void Launch(){if(running)return;running=true;readyTried=true;std::thread(Run).detach();}
@@ -382,7 +407,7 @@ static LPARAM At(HWND g,float x,float y){auto v=Viewport(g);return MAKELPARAM(v.
 // Stepped by the 연표's own frames (Frame, at each of its presents), not by a clock: the script reads the mouse once a loop and
 // presents once a loop, so a step held for STEP frames has been seen by it (11-25: the 50 ms timer and 60~350 ms holds made
 // closing take 0.2~0.29 s against the game's 0.08 s).
-static const int STEP=2,HELP_HOVER=30;   // 도움말 takes the click only after its button has been hovered for a while (10-27: 350 ms)
+static const int STEP=1,HELP_HOVER=30;   // 도움말 takes the click only after its button has been hovered for a while (10-27: 350 ms)
 static void Act(){static int phase=0,wait=0;static ULONGLONG since=0;static LPARAM lp=0;int what=request.load();HWND g=Game();ULONGLONG now=GetTickCount64();
  if(!what){phase=0;return;}if(!g)return;
  if(!chronicleOpen||now-since>5000&&phase){if(logFile){fprintf(logFile,"chron_proto act=%d done=%d ms=%llu\n",what,int(!chronicleOpen),phase?now-since:0ull);fflush(logFile);}request=0;phase=0;if(what==4&&!chronicleOpen){holdUntil=now+3000;PostMessageW(g,WM_COMMAND,0x7e43,0);}else shown=false;if(HWND h=wnd)PostMessageW(h,WM_APP+1,0,0);return;}

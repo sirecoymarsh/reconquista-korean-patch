@@ -21,18 +21,33 @@ static uint64_t textStats[4]{};   // glyphs kept, glyphs widened, lines laid in 
 static Bitmap* LineBitmap(){return *(Bitmap**)0x4e85ac;}
 static Bitmap* GlyphDib(){return *(Bitmap**)0x4e95e0;}
 // The 4x glyph depends on the font in the engine's DC and on the style's thickening passes (+0x24).
-static uint32_t TextFontKey(){HDC dc=*(HDC*)0x4e95dc;LOGFONTA lf{};HGDIOBJ f=dc?GetCurrentObject(dc,OBJ_FONT):nullptr;if(!f||!GetObjectA(f,sizeof lf,&lf))return 0;
- uint32_t h=2166136261u;auto p=(const unsigned char*)&lf;for(size_t i=0;i<sizeof lf;i++){h^=p[i];h*=16777619u;}if(textStyle&&*(int*)((char*)textStyle+0x24))h^=0x9e3779b9u;return h;}
-static void Line4Begin(){Bitmap*l=LineBitmap();if(!l||l->w<=0||l->h<=0)return;if(!line4Ready||line4w!=l->w*4||line4h!=l->h*4){line4w=l->w*4;line4h=l->h*4;}line4.assign(size_t(line4w)*line4h,0xff);line4Ready=true;}
+// Cached per (HGDIOBJ, thick) so we avoid calling GetObjectA on every single glyph!
+static HGDIOBJ textFontCachedObj=nullptr;static int textFontCachedThick=-1;static uint32_t textFontCachedKey=0;
+static uint32_t TextFontKey(){HDC dc=*(HDC*)0x4e95dc;HGDIOBJ f=dc?GetCurrentObject(dc,OBJ_FONT):nullptr;if(!f)return 0;
+ int thick=(textStyle&&*(int*)((char*)textStyle+0x24))?1:0;
+ if(f==textFontCachedObj&&thick==textFontCachedThick)return textFontCachedKey;
+ LOGFONTA lf{};if(!GetObjectA(f,sizeof lf,&lf))return 0;
+ uint32_t h=2166136261u;auto p=(const unsigned char*)&lf;for(size_t i=0;i<sizeof lf;i++){h^=p[i];h*=16777619u;}if(thick)h^=0x9e3779b9u;
+ textFontCachedObj=f;textFontCachedThick=thick;textFontCachedKey=h;return h;}
+static int line4DirtyW=0;static uint64_t line4Gen=0;
+static void Line4Begin(){Bitmap*l=LineBitmap();if(!l||l->w<=0||l->h<=0)return;
+ if(line4w!=l->w*4||line4h!=l->h*4){line4w=l->w*4;line4h=l->h*4;line4.assign(size_t(line4w)*line4h,0xff);line4DirtyW=0;}
+ else if(line4DirtyW>0){int clearW=std::min(line4DirtyW,line4w);for(int r=0;r<line4h;r++)memset(line4.data()+size_t(r)*line4w,0xff,size_t(clearW));line4DirtyW=0;}
+ line4Gen++;line4Ready=true;}
 static void Line4Put(int x,int y,int w,int h,const unsigned char* src,int pitch){   // 4x coverage rows into the 4x line
+ if(x+w>line4DirtyW)line4DirtyW=std::min(line4w,x+w);
+ line4Gen++;
  for(int r=0;r<h;r++){int yy=y+r;if(yy<0||yy>=line4h)continue;int x0=std::max(x,0),x1=std::min(x+w,line4w);if(x1>x0)memcpy(line4.data()+size_t(yy)*line4w+x0,src+size_t(r)*pitch+(x0-x),size_t(x1-x0));}}
 static void Line4Widen(int x,int y,int w,int h){Bitmap*l=LineBitmap();   // the 1x glyph at (x,y) of the line bitmap, pixel by pixel
+ if((x+w)*4>line4DirtyW)line4DirtyW=std::min(line4w,(x+w)*4);
+ line4Gen++;
  for(int r=0;r<h;r++){if(y+r<0||y+r>=l->h)continue;auto s=l->pixels+size_t(y+r)*l->pitch;for(int yy=0;yy<4;yy++){int ry=(y+r)*4+yy;for(int c=0;c<w;c++){int x4=(x+c)*4;if(x+c<0||x+c>=l->w)continue;memset(line4.data()+size_t(ry)*line4w+x4,s[x+c],4);}}}}
 // The engine's kernel: one 1x pixel from the 4x4 cell at (bx,by).
 static int Kernel(const unsigned char* p,int pitch,int bx,int by){auto q=[&](int x,int y){return int(p[size_t(by+y)*pitch+bx+x]);};
  int s=2*(q(1,1)+q(2,1)+q(1,2)+q(2,2))+q(0,0)+q(1,0)+q(2,0)+q(3,0)+q(0,3)+q(1,3)+q(2,3)+q(3,3)+q(0,1)+q(3,1)+q(0,2)+q(3,2);return s/20;}
 using TextLineFn=int(__cdecl*)(void*,void*,void*,void*,void*,void*,void*,void*);static TextLineFn oldTextLine;
 static int __cdecl TextLine(void*a,void*b,void*c,void*d,void*e,void*f,void*g,void*h){   // 0x413ab0 takes 5; the rest are the caller's
+ if(flowWarmStage==2&&fcStoryEntered&&!nesting)return 0;   // fast-forward under jump cover: skip 41,525 discarded GDI TextOutA lines!
  static const bool force1x=GetEnvironmentVariableW(L"RECON_TEXT_1X",nullptr,0)>0;if(force1x)*(int*)0x47af3c=0;   // tests: the engine's 1x path, as while skipping
  bool scale4=((int(__cdecl*)())0x4146b0)()!=0;textActive=scale4&&!nesting;textStyle=a;line4Ready=false;if(!scale4&&!nesting)lines1x++;if(perf&&logFile&&!nesting){fprintf(logFile,"text_line 4x=%d smoothing=%d%c",int(scale4),*(int*)0x47af3c,10);fflush(logFile);}
  if(nesting)linesNested++;if(textDepth)linesInner++;textDepth++;
@@ -127,15 +142,30 @@ static void Blend4(unsigned char* d,const unsigned char* cov,int n,uint32_t colo
   d[0]=(unsigned char)((d[0]*m+B*k)>>8);d[1]=(unsigned char)((d[1]*m+G*k)>>8);d[2]=(unsigned char)((d[2]*m+R*k)>>8);}}
 using LineBlendFn=void(__cdecl*)(Bitmap*,Box*,Bitmap*,POINT*,uint32_t);static LineBlendFn oldLineBlend;
 static void __cdecl LineBlend(Bitmap* src,Box* rect,Bitmap* dst,POINT* at,uint32_t color){
+ if(flowWarmStage==2&&fcStoryEntered&&!nesting)return;
  bool mine=textActive&&line4Ready&&src==LineBitmap()&&rect&&at&&Valid(dst)&&!dst->format&&!nesting&&flowWarmStage!=2;Shadow*s=nullptr; Box box{at?at->x:0,at?at->y:0,rect?rect->w:0,rect?rect->h:0};
  if(mine){nesting++;try{s=Get(dst,box,true,true);}catch(const std::bad_alloc&){s=nullptr;}nesting--;if(s)SettleFor(s);}   // the page's 4x as it was before this layer
  oldLineBlend(src,rect,dst,at,color);
  if(!mine||!s){if(mine)textStats[3]++;return;}
  int sx=rect->x*4,sy=rect->y*4,w=rect->w*4,h=rect->h*4,dx=at->x*4,dy=at->y*4;
  int x0=std::max({0,-dx,-sx}),y0=std::max({0,-dy,-sy}),x1=std::min({w,s->b.w-dx,line4w-sx}),y1=std::min({h,s->b.h-dy,line4h-sy});
- for(int r=y0;r<y1;r++){auto cov=line4.data()+size_t(sy+r)*line4w+sx+x0;size_t at3=size_t(dy+r)*s->b.pitch+size_t(dx+x0)*3;
-  Blend4(s->pixels.data()+at3,cov,x1-x0,color);if(!s->alternate.empty())Blend4(s->alternate.data()+at3,cov,x1-x0,color);
-  if(auto m=s->maskShadow){size_t at1=size_t(dy+r)*m->b.pitch+size_t(dx+x0);for(int i=0;i<x1-x0;i++){m->pixels[at1+i]=(unsigned char)(((cov[i]+1)*m->pixels[at1+i])>>8);if(!m->alternate.empty())m->alternate[at1+i]=(unsigned char)(((cov[i]+1)*m->alternate[at1+i])>>8);}}}
+ if(x1>x0&&y1>y0){
+  if(gpuOn){
+   if(GpuEnsureWritable(s->gMain,s->b.w,s->b.h,0)){
+    GpuTex* altTex=nullptr;if(s->hasAlt&&GpuEnsureWritable(s->gAlt,s->b.w,s->b.h,0))altTex=&s->gAlt;
+    GpuTex* mTex=nullptr,*mAlt=nullptr;
+    if(auto m=s->maskShadow){
+     if(GpuEnsureWritable(m->gMain,m->b.w,m->b.h,1))mTex=&m->gMain;
+     if(m->hasAlt&&GpuEnsureWritable(m->gAlt,m->b.w,m->b.h,1))mAlt=&m->gAlt;
+    }
+    GpuLineBlendOp(line4.data(),line4w,sx+x0,sy+y0,x1-x0,y1-y0,dx+x0,dy+y0,color,line4Gen,s->gMain,altTex,mTex,mAlt);
+   }
+  }else{
+   for(int r=y0;r<y1;r++){auto cov=line4.data()+size_t(sy+r)*line4w+sx+x0;size_t at3=size_t(dy+r)*s->b.pitch+size_t(dx+x0)*3;
+    Blend4(s->pixels.data()+at3,cov,x1-x0,color);if(!s->alternate.empty())Blend4(s->alternate.data()+at3,cov,x1-x0,color);
+    if(auto m=s->maskShadow){size_t at1=size_t(dy+r)*m->b.pitch+size_t(dx+x0);for(int i=0;i<x1-x0;i++){m->pixels[at1+i]=(unsigned char)(((cov[i]+1)*m->pixels[at1+i])>>8);if(!m->alternate.empty())m->alternate[at1+i]=(unsigned char)(((cov[i]+1)*m->alternate[at1+i])>>8);}}}
+  }
+ }
  Snapshot(s,dst,box);if(s->maskShadow&&dst->mask)Snapshot(s->maskShadow,dst->mask,box);textStats[2]++;hTexts++;
  if(perf&&logFile&&textStats[2]%50==1){fprintf(logFile,"text4k lines=%llu glyphs_kept=%llu glyphs_widened=%llu left_1x=%llu cache=%zu render_misses=%llu place_misses=%llu lines_1x=%llu store_1x_skipped=%llu early=%llu/%llu/%llu/%llu nested=%llu inner=%llu store_unknown=%llu fcd_skipped=%llu fcd_loaded=%llu fcd_built=%llu\n",(unsigned long long)textStats[2],(unsigned long long)textStats[0],(unsigned long long)textStats[1],(unsigned long long)textStats[3],glyphs4.size(),(unsigned long long)renderFails,(unsigned long long)placeMisses,(unsigned long long)lines1x,(unsigned long long)store1xSkipped,
   (unsigned long long)glyphEarly[0],(unsigned long long)glyphEarly[1],(unsigned long long)glyphEarly[2],(unsigned long long)glyphEarly[3],(unsigned long long)linesNested,(unsigned long long)linesInner,(unsigned long long)storeUnknown,(unsigned long long)fcdSkipped,(unsigned long long)fcdLoaded,(unsigned long long)fcdBuilt);fflush(logFile);}}

@@ -13,7 +13,7 @@
 // mask1: a Mask's 1x mask (SparseMask); src1: the engine's source (DumpLayers)
 struct Queued {char kind;Bitmap srcB,altB;Box x,y;int t;bool alt;bool covered=false;const Bitmap*mask1=nullptr,*src1=nullptr;};
 static std::vector<Queued> queued;static std::unordered_set<Shadow*> queuedRefs;static Shadow*queueScreen=nullptr;
-static bool deferOn=false,deferOff=false,deferChecked=false,deferVerify=false,chronicleSeen=false;
+static bool deferOn=false,deferOff=false,deferChecked=false,deferVerify=false;
 static uint64_t dFrames=0,dOps=0,dSettles=0,dMismatch=0,dCovered=0;
 // An op whose box lies inside a later Copy's box is overwritten before anything reads it: the first frame of the engine's
 // crossfade paints each cell's new background and sprites and then lays the old picture over them with an opaque Copy
@@ -61,8 +61,8 @@ static void DumpLayers(){std::vector<const Bitmap*> order;std::unordered_map<con
   auto a=assets.find(const_cast<Bitmap*>(b));std::vector<int> ts;uint64_t area=0;for(auto*q:u){ts.push_back(q->t);area+=uint64_t(q->x.w/4)*(q->x.h/4);}
   std::sort(ts.begin(),ts.end());ts.erase(std::unique(ts.begin(),ts.end()),ts.end());std::string tl;for(int t:ts)tl+=std::to_string(t)+",";
   auto sh=shadows.find(const_cast<Bitmap*>(b));auto mv=perfMoved.find(b);
-  if(dumpLayers4k&&sh!=shadows.end()){Shadow*s4=sh->second.get();Bitmap v=s4->b;v.pixels=s4->pixels.data();swprintf_s(path,L"%s\\qa\\layer-%02zu-4k.bmp",root,i);SaveLayer(path,&v);
-   if(s4->maskShadow){Bitmap mv4=s4->maskShadow->b;mv4.pixels=s4->maskShadow->pixels.data();mv4.palette=nullptr;swprintf_s(path,L"%s\\qa\\layer-%02zu-4kmask.bmp",root,i);SaveLayer(path,&mv4);}}
+  if(dumpLayers4k&&sh!=shadows.end()){Shadow*s4=sh->second.get();if(gpuOn&&s4->gMain.Valid())GpuReadback(s4->gMain,s4->pixels,s4->b.pitch);Bitmap v=s4->b;v.pixels=s4->pixels.data();swprintf_s(path,L"%s\\qa\\layer-%02zu-4k.bmp",root,i);SaveLayer(path,&v);
+   if(s4->maskShadow){if(gpuOn&&s4->maskShadow->gMain.Valid())GpuReadback(s4->maskShadow->gMain,s4->maskShadow->pixels,s4->maskShadow->b.pitch);Bitmap mv4=s4->maskShadow->b;mv4.pixels=s4->maskShadow->pixels.data();mv4.palette=nullptr;swprintf_s(path,L"%s\\qa\\layer-%02zu-4kmask.bmp",root,i);SaveLayer(path,&mv4);}}
   if(logFile)fprintf(logFile,"layer n=%02zu src=%p %dx%d fmt=%d kind=%c blits=%zu area=%llu t=%s alt=%d mask=%d solid_pct=%.1f shown_px=%llu solid_shown_pct=%.1f rev=%llu synced_px=%llu name=%s\n",i,(void*)b,b->w,b->h,b->format,u[0]->kind,u.size(),(unsigned long long)area,tl.c_str(),int(u[0]->alt),m!=nullptr,
    m?100.0*solid/(double(b->w)*b->h):0.0,(unsigned long long)inBox,inBox?100.0*solidInBox/double(inBox):0.0,sh!=shadows.end()?(unsigned long long)sh->second->revision:0ull,mv!=perfMoved.end()?(unsigned long long)mv->second:0ull,a!=assets.end()?a->second.name.c_str():"");}
  dumpLayers4k=false;if(logFile){fprintf(logFile,"layers done n=%zu ops=%zu\n",order.size(),queued.size());fflush(logFile);}}
@@ -82,10 +82,19 @@ static void Execute(){if(queued.empty())return;Shadow*s=queueScreen;LONGLONG t0=
  if(deferVerify&&!ref.empty()&&(ref!=s->pixels||(hasAlt&&refAlt!=s->alternate))){dMismatch++;memcpy(s->pixels.data(),ref.data(),ref.size());if(hasAlt&&!refAlt.empty())memcpy(s->alternate.data(),refAlt.data(),refAlt.size());
   if(logFile){fprintf(logFile,"defer_mismatch frame=%llu ops=%zu\n",(unsigned long long)dFrames,queued.size());fflush(logFile);}}
  dOps+=queued.size();pCompose+=Ms(t0);queued.clear();queuedRefs.clear();}
-static void SettleAll(){if(queued.empty())return;Execute();dSettles++;}
-static void SettleFor(Shadow*s){if(s&&!queued.empty()&&(s==queueScreen||queuedRefs.count(s)))SettleAll();}
+static void DeferInit(){
+ if(deferChecked)return;deferChecked=true;
+ wchar_t f[MAX_PATH];swprintf_s(f,L"%s\\storymap-defer.off",root);
+ deferOff=GetFileAttributesW(f)!=INVALID_FILE_ATTRIBUTES;
+ deferVerify=GetEnvironmentVariableW(L"RECON_DEFER_VERIFY",nullptr,0)>0;
+ deferOn=!gpuOn&&!deferOff&&!Off(OFF_DEFER);
+}
+static void SettleAll(){if(gpuOn){GpuFlush();return;}if(queued.empty())return;Execute();dSettles++;}
+static void SettleFor(Shadow*s){if(gpuOn){if(s&&s->gMain.tex&&gpuDirtyRts.count(s->gMain.tex.Get()))GpuFlush();return;}if(s&&!queued.empty()&&(s==queueScreen||queuedRefs.count(s)))SettleAll();}
 static bool Defer(char kind,Bitmap*a,Bitmap*b,Shadow*sa,Shadow*sb,const Box&x,const Box&y,int t){Bitmap*screen=*(Bitmap**)0x56a6a8;
  if(b==screen){screenDrawn=true;if(!chronicleSeen&&IsChronicleArt(a))chronicleSeen=true;}
+ if(gpuOn)return false;
+ DeferInit();
  bool alt=!sa->alternate.empty()||!sb->alternate.empty();
  bool ok=deferOn&&b==screen&&a!=b&&sa!=sb&&!sb->b.mask&&!sb->b.format&&(!alt||!sb->alternate.empty())&&(queued.empty()||queueScreen==sb);
  if(!ok){SettleAll();return false;}   // a blit that reads the screen reads both copies
@@ -95,16 +104,16 @@ static bool Defer(char kind,Bitmap*a,Bitmap*b,Shadow*sa,Shadow*sb,const Box&x,co
 // While the 연표 view covers the game's 연표 (cproto::Covered), its frames are dropped, but the part
 // they touched is only noted, and caught up from the 1x screen once when the cover goes (no 4x work per frame meanwhile).
 static int cvX0=INT_MAX,cvY0=INT_MAX,cvX1=0,cvY1=0;static bool cvPending=false;
+static void CoveredNoteBox(const Box&r){cvX0=std::min(cvX0,r.x);cvY0=std::min(cvY0,r.y);cvX1=std::max(cvX1,r.x+r.w);cvY1=std::max(cvY1,r.y+r.h);cvPending=true;}
 static void CoveredDrop(){if(queued.empty())return;for(auto&q:queued){cvX0=std::min(cvX0,q.y.x/4);cvY0=std::min(cvY0,q.y.y/4);cvX1=std::max(cvX1,(q.y.x+q.y.w+3)/4);cvY1=std::max(cvY1,(q.y.y+q.y.h+3)/4);}
  queued.clear();queuedRefs.clear();cvPending=true;}
-static void CoveredCatchUp(){if(!cvPending)return;cvPending=false;Shadow*s=queueScreen;Bitmap*b=*(Bitmap**)0x56a6a8;auto it=Valid(b)?shadows.find(b):shadows.end();
- if(it!=shadows.end()&&it->second.get()==s&&cvX1>cvX0&&cvY1>cvY0)Nearest(s,b,{cvX0,cvY0,cvX1-cvX0,cvY1-cvY0},false);cvX0=cvY0=INT_MAX;cvX1=cvY1=0;}
-// At the start of each present: draw what this frame queued, then batch the next frame only if this one drew the chronicle.
+static void CoveredCatchUp(){if(!cvPending)return;cvPending=false;Bitmap*b=*(Bitmap**)0x56a6a8;auto it=Valid(b)?shadows.find(b):shadows.end();
+ if(it!=shadows.end()&&cvX1>cvX0&&cvY1>cvY0)Nearest(it->second.get(),b,{cvX0,cvY0,cvX1-cvX0,cvY1-cvY0},false);cvX0=cvY0=INT_MAX;cvX1=cvY1=0;}
+// At the start of each present: draw what this frame queued, then batch the next frame.
 static void FinishFrame(){
- if(!deferChecked){deferChecked=true;wchar_t f[MAX_PATH];swprintf_s(f,L"%s\\storymap-defer.off",root);deferOff=GetFileAttributesW(f)!=INVALID_FILE_ATTRIBUTES;deferVerify=GetEnvironmentVariableW(L"RECON_DEFER_VERIFY",nullptr,0)>0;
-}
+ DeferInit();
  if(dumpLayers&&queued.size()>=100){dumpLayers=false;DumpLayers();}   // a whole frame's queue, not a settle's part
- if(cproto::Covered())CoveredDrop();else{CoveredCatchUp();Execute();}dFrames++;bool on=!deferOff&&!Off(OFF_DEFER);
+ if(cproto::Covered()){if(!gpuOn)CoveredDrop();}else{CoveredCatchUp();if(gpuOn)GpuFlush();else Execute();}dFrames++;bool on=!gpuOn&&!deferOff&&!Off(OFF_DEFER);
  // chronicleOpen: a present with nothing newly drawn (a repaint) keeps it; a drawn page without the frame closes it
  bool wasOpen=chronicleOpen;if(chronicleSeen)chronicleOpen=true;else if(screenDrawn&&chronicleOpen)chronicleOpen=false;
  if(wasOpen!=chronicleOpen&&logFile){fprintf(logFile,"chronicle_open=%d frame=%llu\n",chronicleOpen,(unsigned long long)dFrames);fflush(logFile);}
