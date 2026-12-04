@@ -416,6 +416,7 @@ static void Join(Shadow*s){DecodeJob*j=s->job;if(!j)return;s->job=nullptr;LONGLO
    GpuKeepArt(j->key,j->w,j->h,j->format,std::move(j->gpuTex),false);
    if(j->patch&&!j->baseReady&&j->gpuBase.Valid())GpuKeepArt(j->baseKey,j->w,j->h,j->format,std::move(j->gpuBase),false);
    if(j->selectable){GpuBasePixels(other,b);s->hasAlt=true;}
+   if(!Off(OFF_RECYCLEFLUSH)&&!gpuBatch.empty())GpuFlush();   // review fix (H6): queued draws may still read target's views
    s->blank=false;
   }else{Unblank(s,b);if(auto tag=assets.find(b);tag!=assets.end())tag->second.hd=false;if(j->selectable)cgApplyFailed=true;if(logFile){fprintf(logFile,"asset error %08x hr=%08lx\n",j->key,j->hr);fflush(logFile);}}
  }else{
@@ -462,6 +463,7 @@ static bool LoadHD(Bitmap* b,const char* name,uint64_t fp){if(flowWarmStage==2||
    if(perf&&logFile)fprintf(logFile,"perf_load key=%08x size=%dx%d cg=%d cached=1 src=gpu_cache ms=%.2f\n",key,b->w,b->h,selectable,Ms(lt0));
   }else{
    auto*j=new DecodeJob();j->s=s;j->b=b;j->key=art;j->w=w;j->h=h;j->format=b->format;j->pitch=s->b.pitch;j->selectable=selectable;j->jxl=jx;j->png=png;j->toGpu=true;
+   if(!Off(OFF_RECYCLEFLUSH)&&!gpuBatch.empty())GpuFlush();   // review fix (H6): as in ForgetShadow
    wcscpy_s(j->path,path);wcscpy_s(j->jpath,jpath);j->submitted=lt0;
    if(b->format&&!AuthoredGlyphMask(art)){j->mask1x.assign(b->pixels,b->pixels+size_t(b->pitch)*b->h);j->mask1xPitch=b->pitch;}
    if(patch){j->patch=true;j->baseKey=patch->base;j->box=patch->box;j->ppng=ppng;j->pjxl=pjx;wcscpy_s(j->ppath,ppath);wcscpy_s(j->pjpath,pjpath);
