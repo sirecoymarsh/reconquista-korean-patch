@@ -979,6 +979,25 @@ static int WINAPI Present(HDC dc,int dx,int dy,int dw,int dh,int sx,int sy,int s
  int result=dh;
  if(gpuOn&&s&&s->gMain.Valid()&&rop==SRCCOPY&&GpuPresentFrame(hwnd,x,y,w,h,sx,sy,sw,sh,s->gMain)){
   result=dh;
+// Review fix (H2): after a lost device the shadows live only in VRAM (pixels empty, b.pixels null), and with gpuOn off the CPU
+// blits (Get -> Nearest, Copy, Blend) would write through those null pointers, while the canvas child kept covering the GDI
+// picture. Here, between operations (the Present hook, where the LRU eviction also runs), drop the canvas and every shadow
+// through the GPU branch of ForgetShadow (cancel the decode, no CPU join; the batch is already empty so nothing is flushed),
+// then leave gpuOn off: Get rebuilds each shadow from its 1x bitmap on the CPU path and 4x art returns as pictures load again.
+// RECON_OFF=lossfix keeps the old behaviour (only gpuOn=false).
+static void HandleGpuLoss(HWND hwnd){
+ gpuLostPending=false;
+ if(Off(OFF_LOSSFIX)){if(logFile){fprintf(logFile,"gpu_lost_fallback off=1\n");fflush(logFile);}return;}
+ LONGLONG t0=Now();size_t n=shadows.size();
+ GpuDropAfterLoss();
+ std::vector<Bitmap*> keys;keys.reserve(n);for(auto&v:shadows)keys.push_back(v.first);
+ gpuOn=true;for(auto*k:keys)ForgetShadow(k);gpuOn=false;
+ gpuPool.clear();gpuPoolBytes=0;
+ for(auto&a:assets)a.second.hd=false;
+ outputCache.source=nullptr;outputCache.revision=0;
+ if(hwnd)InvalidateRect(hwnd,nullptr,FALSE);
+ if(logFile){fprintf(logFile,"gpu_lost_fallback shadows=%zu left=%zu ms=%.1f\n",n,shadows.size(),Ms(t0));fflush(logFile);}
+}
  }else{
   HBRUSH black=(HBRUSH)GetStockObject(BLACK_BRUSH);RECT bars[4]={{0,0,v.x,cr.bottom},{v.x+v.w,0,cr.right,cr.bottom},{0,0,cr.right,v.y},{0,v.y+v.h,cr.right,cr.bottom}};for(auto& r:bars)if(r.right>r.left&&r.bottom>r.top)FillRect(dc,&r,black);
   SetStretchBltMode(dc,HALFTONE);SetBrushOrgEx(dc,0,0,nullptr);
@@ -987,6 +1006,7 @@ static int WINAPI Present(HDC dc,int dx,int dy,int dw,int dh,int sx,int sy,int s
  }
  QueryPerformanceCounter(&t1);if(hitch)hGdiMs+=1000.0*(t1.QuadPart-tget)/freq.QuadPart;if(perf&&logFile){fprintf(logFile,"perf_present seq=%u total_ms=%.3f sync_ms=%.3f gdi_ms=%.3f nearest_ms=%.3f decode_ms=%.3f compose_ms=%.3f assets=%llu blits=%llu\n",++pPresent,1000.0*(t1.QuadPart-t0.QuadPart)/freq.QuadPart,1000.0*(tget-t0.QuadPart)/freq.QuadPart,1000.0*(t1.QuadPart-tget)/freq.QuadPart,pNearest,pDecode,pCompose,loads,blits);
    {double by[5]{};int n[5]{};const char*kinds="CSAMT";for(auto&e:blitStats){int k=int(strchr(kinds,e.kind)-kinds);by[k]+=e.ms;n[k]++;}std::sort(blitStats.begin(),blitStats.end(),[](const BlitStat&p,const BlitStat&q){return p.ms>q.ms;});
+  if(gpuLostPending){bool fix=!Off(OFF_LOSSFIX);HandleGpuLoss(hwnd);if(fix){nesting++;s=nullptr;try{s=Get(b,{0,0,b->w,b->h},true);}catch(const std::bad_alloc&){}nesting--;}}
     fprintf(logFile,"perf_blits C=%d/%.2f S=%d/%.2f A=%d/%.2f M=%d/%.2f T=%d/%.2f top=",n[0],by[0],n[1],by[1],n[2],by[2],n[3],by[3],n[4],by[4]);for(size_t i=0;i<blitStats.size()&&i<6;i++)fprintf(logFile,"%c:%dx%d:%.2f ",blitStats[i].kind,blitStats[i].w,blitStats[i].h,blitStats[i].ms);fprintf(logFile,"\n");blitStats.clear();}
    fflush(logFile);hDecodeDone+=pDecode;hNearestDone+=pNearest;hComposeDone+=pCompose;pNearest=pDecode=pCompose=0;}if(frames==1||frames%600==0)CrashlogInstall();frames++;if(logFile&&(frames==1||frames%300==0)){fprintf(logFile,"frame=%llu assets=%llu blits=%llu memory=%llu fallback_pixels=%llu present_ms=%.2f physical=%dx%d gpu=%d\n",frames,loads,blits,used,fallbackPixels,1000.0*(t1.QuadPart-t0.QuadPart)/freq.QuadPart,cr.right,cr.bottom,int(gpuOn));fflush(logFile);}
  // LRU eviction is only between operations; live local Shadow pointers are never evicted.

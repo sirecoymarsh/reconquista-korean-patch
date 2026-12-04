@@ -46,6 +46,7 @@ struct GpuOp {
 };
 
 static bool gpuOn = false, gpuTried = false, gpuTearing = false;
+static bool gpuLostPending = false;   // review fix (H2): set when Present reports a lost device; the Present hook falls back
 static Microsoft::WRL::ComPtr<ID3D11Device> gpuDev;
 static Microsoft::WRL::ComPtr<ID3D11DeviceContext> gpuCtx;
 static Microsoft::WRL::ComPtr<IDXGIFactory2> gpuFac;
@@ -866,13 +867,30 @@ static bool GpuPresentFrame(HWND hwnd, int x, int y, int w, int h, int sx, int s
     }
     gpuCtx->PSSetShaderResources(0, 3, nulls);
     HRESULT hr = gpuSwap->Present(0, 0);
+    // Test only (RECON_TEST_GPU_LOSS=n): after n good presents act as if the device was lost, to exercise the fallback.
+    static const long testLossAt = [] { wchar_t v[16]{}; return GetEnvironmentVariableW(L"RECON_TEST_GPU_LOSS", v, 16) ? _wtol(v) : 0L; }();
+    static long presentsOk = 0;
+    if (testLossAt > 0 && SUCCEEDED(hr) && ++presentsOk >= testLossAt) hr = DXGI_ERROR_DEVICE_REMOVED;
     if (perf && logFile) { fprintf(logFile, "perf_scale full=0 dirty=0,0,%d,%d ms=%.3f revision=0 gpu=1\n", w, h, Ms(t0)); }
     if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET) {
         gpuOn = false;
-        if (logFile) { fprintf(logFile, "gpu_lost hr=%08lx\n", (unsigned long)hr); fflush(logFile); }
+        gpuLostPending = true;
+        HRESULT why = gpuDev ? gpuDev->GetDeviceRemovedReason() : E_FAIL;
+        if (logFile) { fprintf(logFile, "gpu_lost hr=%08lx reason=%08lx test=%d\n", (unsigned long)hr, (unsigned long)why, int(testLossAt > 0)); fflush(logFile); }
         return false;
     }
     return true;
+}
+
+// Review fix (H2): drop what was queued for the lost device and take the canvas child away, so that the GDI picture the
+// Present hook draws on the game window is visible again (the parent has WS_CLIPCHILDREN). The device and the context stay
+// alive: decode workers may still be calling into gpuDev, and calls on a removed device only fail.
+static void GpuDropAfterLoss() {
+    gpuBatch.clear(); gpuDirtyRts.clear(); gpuUploadInFlight.clear(); gpuBatchHold.clear(); gpuBatchViews.clear();
+    if (gpuCtx) { ID3D11RenderTargetView* none = nullptr; gpuCtx->OMSetRenderTargets(1, &none, nullptr); }
+    gpuBackRtv.Reset();
+    gpuSwap.Reset();
+    if (gpuCanvas) { if (IsWindow(gpuCanvas)) DestroyWindow(gpuCanvas); gpuCanvas = nullptr; }
 }
 
 // Fast GPU downscale + BGRA readback for flow.inc CaptureScene() (~0.4 ms instead of 70 ms GDI StretchDIBits)
