@@ -228,9 +228,15 @@ static GpuTex GpuAllocRT(int w, int h, DXGI_FORMAT fmt) {
     hSpareMiss++;
     GpuTex t;
     D3D11_TEXTURE2D_DESC td{ UINT(w), UINT(h), 1, 1, fmt, {1, 0}, D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET, 0, 0 };
-    if (FAILED(gpuDev->CreateTexture2D(&td, nullptr, &t.tex))) return {};
-    if (FAILED(gpuDev->CreateShaderResourceView(t.tex.Get(), nullptr, &t.srv))) return {};
-    if (FAILED(gpuDev->CreateRenderTargetView(t.tex.Get(), nullptr, &t.rtv))) return {};
+    // Review (H3): a failed allocation made the caller skip its drawing with no trace; log the first few.
+    static unsigned failLogged = 0;
+    HRESULT hr = gpuDev->CreateTexture2D(&td, nullptr, &t.tex);
+    if (SUCCEEDED(hr)) hr = gpuDev->CreateShaderResourceView(t.tex.Get(), nullptr, &t.srv);
+    if (SUCCEEDED(hr)) hr = gpuDev->CreateRenderTargetView(t.tex.Get(), nullptr, &t.rtv);
+    if (FAILED(hr)) {
+        if (logFile && failLogged < 20) { failLogged++; fprintf(logFile, "gpu_alloc_fail w=%d h=%d fmt=%d hr=%08lx\n", w, h, int(fmt), (unsigned long)hr); fflush(logFile); }
+        return {};
+    }
     t.w = w; t.h = h; t.fmt = fmt; t.shared = false; t.bytes = size_t(w) * size_t(h) * GpuFormatBpp(fmt);
     return t;
 }
