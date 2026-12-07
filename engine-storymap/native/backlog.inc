@@ -41,15 +41,29 @@ static void BacklogBuildIndex(){if(backlogIndexed)return;backlogIndexed=true;
   if(kb&&kb!=ka)backlogBuckets[kb].push_back(idx);
  }
 }
-static int BacklogNode(){if(!FCLoad())return -1;BacklogBuildIndex();auto page=Letters(HistPage(histAt));if(page.size()<2)return -1;
+// 12-07 review fix (지시서3 가, RECON_OFF=backlogexact keeps the old way): a line whose letters are the page's exactly comes
+// before lines that only share its head (the page "그래" went to a nearer "그래서 …"; storymap.bin, opened 5 lines on: 372
+// speaker pages and 112 narration pages to another line, with this 15 and 0). Among those the rules (read first, nearest) stay.
+static int BacklogPick(const std::wstring&page){if(page.size()<2)return -1;
  uint32_t pk=(uint32_t(page[0])<<16)|uint32_t(page[1]);auto it=backlogBuckets.find(pk);if(it==backlogBuckets.end())return -1;
- int here=fcHere>=0?fcNodes[fcHere].order:INT_MAX;int best=-1;long long bestScore=LLONG_MAX;
- for(int idx:it->second){const auto&e=backlogEntries[size_t(idx)];bool hit=false;
+ int here=fcHere>=0?fcNodes[fcHere].order:INT_MAX;int best=-1,exactBest=-1;long long bestScore=LLONG_MAX,exactScore=LLONG_MAX;
+ for(int idx:it->second){const auto&e=backlogEntries[size_t(idx)];bool hit=false,exact=false;
   for(const std::wstring*tp:{&e.a,&e.b}){const auto&t=*tp;if(t.size()<2)continue;
-   if(page.compare(0,t.size(),t)==0||(t.size()>page.size()&&t.compare(0,page.size(),page)==0)){hit=true;break;}}
+   if(page.compare(0,t.size(),t)==0||(t.size()>page.size()&&t.compare(0,page.size(),page)==0)){hit=true;if(t.size()==page.size())exact=true;}}
   if(!hit)continue;
   int i=e.node;long long d=(long long)here-fcNodes[i].order,score=(FCIsRead(i)?0:4000000000LL)+(d>=0?d:2000000000LL-d);
-  if(score<bestScore){bestScore=score;best=i;}}
+  if(score<bestScore){bestScore=score;best=i;}
+  if(exact&&score<exactScore){exactScore=score;exactBest=i;}}
+ return exactBest>=0&&!Off(OFF_BACKLOGEXACT)?exactBest:best;}
+// 12-07 review fix (지시서3 가, RECON_OFF=backlogname keeps the old way): the 기록 keeps a speaker's name as the script has it
+// (Japanese) while the map's speakers are Korean, so no speaker's line was ever found (node -1, since 1.2.1). When nothing is
+// found, the page once more without its name: what stands before its first 「 or 『, 1 to 16 characters and no Hangul. The
+// rules (read first, nearest to where the player is) stay. Lines of under 2 letters still find nothing (the cancel sound):
+// guessing them from the pages around could jump to a wrong line.
+static std::wstring BacklogNameless(const std::wstring&raw){size_t k=raw.find_first_of(L"\x300C\x300E");if(k==std::wstring::npos||k==0||k>16)return L"";
+ for(size_t i=0;i<k;i++){wchar_t c=raw[i];if((c>=0xAC00&&c<=0xD7A3)||(c>=0x3131&&c<=0x318E))return L"";}return raw.substr(k);}
+static int BacklogNode(){if(!FCLoad())return -1;BacklogBuildIndex();auto raw=HistPage(histAt);int best=BacklogPick(Letters(raw));
+ if(best<0&&!Off(OFF_BACKLOGNAME)){auto rest=BacklogNameless(raw);if(!rest.empty()){best=BacklogPick(Letters(rest));if(best>=0)FCLog("backlog nameless");}}
  return best;}
 static bool backlogNoAsk=false,backlogAskRead=false;
 static std::wstring BacklogIni(){wchar_t p[MAX_PATH];swprintf_s(p,L"%s\\backlog.ini",root);return p;}

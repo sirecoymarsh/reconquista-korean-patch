@@ -50,9 +50,9 @@ static const int SIGN_X=637,SIGN_Y=440,SIGN_W=106,SIGN_H=16;
 // Review fix (12-04 2nd): stage2ui (pictures really loaded during a jump's fast stage keep their 4x work for what they are drawn
 // into there, so the text box, its buttons and side panel composed then are not left 1x at arrival).
 enum {OFF_CRC=1,OFF_POOL=2,OFF_TRASH=4,OFF_BLANK=8,OFF_REUSE=16,OFF_PAR=32,OFF_ASYNC=64,OFF_DEFER=128,OFF_ALT=256,OFF_AHEAD=512,OFF_COVER=1024,OFF_SPARSE=2048,OFF_GPU=4096,
-      OFF_VIEWHOLD=1u<<13,OFF_LOSSFIX=1u<<14,OFF_CARDLINES=1u<<15,OFF_CANCELFREE=1u<<16,OFF_PLATE4K=1u<<17,OFF_RECYCLEFLUSH=1u<<18,OFF_REDRAWLOST=1u<<19,OFF_ICONCOLOR=1u<<20,OFF_STAGE2UI=1u<<21};
+      OFF_VIEWHOLD=1u<<13,OFF_LOSSFIX=1u<<14,OFF_CARDLINES=1u<<15,OFF_CANCELFREE=1u<<16,OFF_PLATE4K=1u<<17,OFF_RECYCLEFLUSH=1u<<18,OFF_REDRAWLOST=1u<<19,OFF_ICONCOLOR=1u<<20,OFF_STAGE2UI=1u<<21,OFF_BACKLOGNAME=1u<<22,OFF_BACKLOGEXACT=1u<<23};
 static bool Off(unsigned f){static const unsigned mask=[]{wchar_t v[256]{};unsigned m=0;if(GetEnvironmentVariableW(L"RECON_OFF",v,256)){const wchar_t*names[]={L"crc",L"pool",L"trash",L"blank",L"reuse",L"par",L"async",L"defer",L"alt",L"ahead",L"cover",L"sparse",L"gpu",
-   L"viewhold",L"lossfix",L"cardlines",L"cancelfree",L"plate4k",L"recycleflush",L"redrawlost",L"iconcolor",L"stage2ui"};
+   L"viewhold",L"lossfix",L"cardlines",L"cancelfree",L"plate4k",L"recycleflush",L"redrawlost",L"iconcolor",L"stage2ui",L"backlogname",L"backlogexact"};
   for(unsigned i=0;i<std::size(names);i++)if(wcsstr(v,names[i]))m|=1u<<i;}return m;}();return (mask&f)!=0;}
 static FILE* logFile=nullptr;static LARGE_INTEGER freq{};
 static bool perf=false,probe=false,hitch=false;
@@ -505,6 +505,9 @@ using FreeFn=int(__cdecl*)(Bitmap*,int);static FreeFn oldFree;
 static ULONGLONG lastLoadTick=0;
 static bool fcStoryEntered=false;
 static int fcStartStage=2;
+// review tests only (지시서3 라): the slow reference way — no fast stage 2, the whole way as stage 1 (all art and its 4x work).
+// RECON_TEST_NOSTAGE2=1 starts with it; with RECON_PERF, PerfCommand 8 turns it on and 9 off, so one game can take both ways.
+static bool testNoStage2=GetEnvironmentVariableW(L"RECON_TEST_NOSTAGE2",nullptr,0)>0;
 struct FastStubInfo {LoadFn fn;std::string name;};
 static std::unordered_set<Bitmap*> fastStubs;
 static std::unordered_map<Bitmap*,FastStubInfo> fastStubMeta;
@@ -530,12 +533,15 @@ static void FastStubFinish(){
  auto live=std::move(fastStubMeta);
  fastStubMeta.clear();
  fastStubs.clear();
- unsigned hydrated=0;
+ unsigned hydrated=0,skipped=0;
+ // 12-07 review (지시서3 라): log lines only — how many stubs the engine still held, and each one left a stub (why, name)
+ if(!live.empty()&&logFile)fprintf(logFile,"fast_stub_live n=%u\n",unsigned(live.size()));
+ auto skip=[&](const char*why,const std::string&name){skipped++;if(logFile)fprintf(logFile,"fast_stub_skip why=%s name=%s\n",why,name.c_str());};
  for(auto& kv:live){
   Bitmap*stub=kv.first;const auto&info=kv.second;
-  if(!Valid(stub)||!info.fn||info.name.empty())continue;
+  if(!Valid(stub)||!info.fn||info.name.empty()){skip("stub",info.name);continue;}
   nesting++;Bitmap*real=info.fn(info.name.c_str());nesting--;
-  if(!Valid(real)){if(real&&oldFree)oldFree(real,1);continue;}
+  if(!Valid(real)){skip("invalid",info.name);if(real&&oldFree)oldFree(real,1);continue;}
   if(real==stub){
    uint64_t fp=Fingerprint(stub);assets[stub]={info.name,fp,false};
    if(shadows.count(stub))ForgetShadow(stub);
@@ -556,9 +562,11 @@ static void FastStubFinish(){
    if(shadows.count(stub))ForgetShadow(stub);
    hydrated++;
   }
+  else skip(real->w!=stub->w||real->h!=stub->h?"size":"format",info.name);
   if(oldFree)oldFree(real,1);
  }
  if(hydrated&&logFile){fprintf(logFile,"fast_stub_hydrate count=%u\n",hydrated);LogFlush();}
+ if(skipped&&logFile){fprintf(logFile,"fast_stub_skipped n=%u\n",skipped);LogFlush();}
 }
 static bool FastStubAllowed(const char*n,uint32_t key,int&outFmt,bool&isSolid){
  isSolid=false;if(!n||!*n)return false;
@@ -1143,6 +1151,7 @@ static void DumpElem(uint32_t h,int r,int c){if(!logFile||!oldVarHash)return;Var
  fflush(logFile);}
 static void PerfCommand(HWND hwnd,WPARAM op){
  if(op==7){ShadowLineAudit();return;}
+ if(op==8||op==9){testNoStage2=op==8;if(logFile){fprintf(logFile,"test_nostage2 %d\n",int(testNoStage2));fflush(logFile);}return;}   // review tests: the slow way on/off
  if(op==6){ProbeVariantMask();return;}
  if(op==5||op==4){dumpLayers=true;dumpLayers4k=op==4;return;}   // defer.inc: the next frame's sources at 1x (4: and their 4x)
  if(op>=100&&op<200){if(logFile){fprintf(logFile,"hitch_mark %d frame=%u\n",int(op)-100,hFrames);fflush(logFile);}return;}   // tests: phase marks for hitch.inc

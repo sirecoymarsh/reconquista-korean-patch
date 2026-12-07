@@ -54,6 +54,7 @@ static void FCReadSave(){if(fcRead.empty()||!fcReadDirty)return;wchar_t p[MAX_PA
 static void FCReadLoad(){fcRead.assign((fcNodes.size()+7)/8,0);wchar_t p[MAX_PATH];swprintf_s(p,L"%s\\storymap-read.bin",root);FILE*f=nullptr;if(!_wfopen_s(&f,p,L"rb")&&f){char magic[8]{};int n=0,here=-1;if(fread(magic,1,8,f)==8&&!memcmp(magic,"RKSR0001",8)&&fread(&n,4,1,f)==1&&n==int(fcNodes.size())&&fread(&here,4,1,f)==1){if(fread(fcRead.data(),1,fcRead.size(),f)==fcRead.size()&&here>=-1&&here<n)fcHere=here;else fcRead.assign(fcRead.size(),0);}fclose(f);}FCRebuildReadCounts();}
 static int fcHereChapterLogged=-1;
 static void FCMark(int gid){if(gid<0||gid>=int(fcGidNode.size()))return;int n=fcGidNode[gid];if(n<0)return;fcHere=n;
+ if(perf&&logFile)fprintf(logFile,"inflow line order=%d kind=%d\n",fcNodes[n].order,fcNodes[n].kind);   // review tests (RECON_PERF): each line shown
  if(!FCIsRead(n)){
   fcRead[n>>3]|=(unsigned char)(1<<(n&7));fcReadDirty++;
   const auto&nd=fcNodes[n];
@@ -127,7 +128,7 @@ static bool FCPrepare(int node,bool replay=false,bool isolate=true){if(node<0||n
  if(replay&&int(fcCode.size())==FC_STYLE_CODE){int ch=fcNodes[node].chapter,first=ch>=0&&ch<int(std::size(FC_CHAPTER_FIRST))?FC_CHAPTER_FIRST[ch]:-1;
   auto itFirst=std::find(path.begin(),path.end(),first);if(itFirst!=path.end())startIdx=size_t(itFirst-path.begin());}
  fcVisual=-1;for(size_t i=startIdx;i+1<path.size();i++)if(fcCode[path[i]].visual)fcVisual=path[i];
- fcStartStage=(fcVisual>=0)?2:1;fcTarget=fcNodes[node].gid;
+ fcStartStage=(fcVisual>=0&&!testNoStage2)?2:1;fcTarget=fcNodes[node].gid;   // testNoStage2: review tests only (ReconquistaHD.cpp)
  fcVars[9].value=0;if(replay&&int(fcCode.size())==FC_STYLE_CODE){size_t at=startIdx;static std::unordered_map<int,int> styleAt;
   if(styleAt.empty()){for(auto&c:FC_STYLE_CALLS)styleAt[c[0]]=c[1];for(int g:FC_STYLE_VIEWS)styleAt[g]=0;}
   for(size_t i=at;i-->0;){auto it=styleAt.find(path[i]);if(it==styleAt.end())continue;int v=it->second;
