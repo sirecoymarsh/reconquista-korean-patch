@@ -219,7 +219,7 @@ static int fcFontsAdded=0;static std::unordered_map<int,HFONT> fcFonts;
 static HFONT FCFont(bool serif,float px){
  if(!fcFontsAdded){fcFontsAdded=1;wchar_t p[MAX_PATH];swprintf_s(p,L"%s\\font\\ReconquistaKRSerif.otf",root);AddFontResourceExW(p,FR_PRIVATE,nullptr);swprintf_s(p,L"%s\\font\\ReconquistaKR.otf",root);AddFontResourceExW(p,FR_PRIVATE,nullptr);}
  int h=std::max(6,int(px*fcK+.5f));int key=(serif?1<<20:0)|h;auto it=fcFonts.find(key);if(it!=fcFonts.end())return it->second;
- HFONT f=CreateFontW(-h,0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_TT_PRECIS,CLIP_DEFAULT_PRECIS,ANTIALIASED_QUALITY,DEFAULT_PITCH,serif?L"Reconquista KR Serif d00b8d76":L"Reconquista KR d00b8d76");
+ HFONT f=CreateFontW(-h,0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_TT_PRECIS,CLIP_DEFAULT_PRECIS,ANTIALIASED_QUALITY,DEFAULT_PITCH,serif?L"Reconquista KR Serif 466b5524":L"Reconquista KR 466b5524");
  fcFonts[key]=f;return f;
 }
 static void FCClearFonts(){for(auto&f:fcFonts)DeleteObject(f.second);fcFonts.clear();}
@@ -356,7 +356,7 @@ static IDWriteTextFormat* FCFmt(bool serif,float px,int anchor,bool wrap,bool el
  uint64_t key=(uint64_t(px10)<<12)|(uint64_t(serif?1:0)<<8)|(uint64_t(anchor&3)<<4)|(uint64_t(wrap?1:0)<<2)|(uint64_t(ellipsis?1:0)<<1)|uint64_t(systemBold?1:0);
  auto it=fcFmtCache.find(key);if(it!=fcFmtCache.end())return it->second.Get();
  Microsoft::WRL::ComPtr<IDWriteTextFormat> f;
- const wchar_t* fam=systemBold?L"Malgun Gothic":(serif?L"Reconquista KR Serif d00b8d76":L"Reconquista KR d00b8d76");
+ const wchar_t* fam=systemBold?L"Malgun Gothic":(serif?L"Reconquista KR Serif 466b5524":L"Reconquista KR 466b5524");
  fcDWFac->CreateTextFormat(fam,systemBold?nullptr:fcDWFonts.Get(),systemBold?DWRITE_FONT_WEIGHT_BOLD:DWRITE_FONT_WEIGHT_NORMAL,DWRITE_FONT_STYLE_NORMAL,DWRITE_FONT_STRETCH_NORMAL,px,L"ko-kr",&f);
  if(f){
   f->SetTextAlignment(anchor==1?DWRITE_TEXT_ALIGNMENT_CENTER:anchor==2?DWRITE_TEXT_ALIGNMENT_TRAILING:DWRITE_TEXT_ALIGNMENT_LEADING);

@@ -106,7 +106,7 @@ static bool Assets(){HRESULT hr;
  tRT=Now2();
  {ComPtr<IDWriteFontSetBuilder1> sb;if(SUCCEEDED(dwf->CreateFontSetBuilder(&sb))){for(auto n:{L"ReconquistaKR.otf",L"ReconquistaKRLarge.otf",L"ReconquistaKRSerif.otf",L"ReconquistaKRSerifLarge.otf"}){wchar_t p[MAX_PATH];swprintf_s(p,L"%s\\font\\%s",root,n);ComPtr<IDWriteFontFile> ff;if(SUCCEEDED(dwf->CreateFontFileReference(p,nullptr,&ff)))sb->AddFontFile(ff.Get());}
   ComPtr<IDWriteFontSet> set;if(SUCCEEDED(sb->CreateFontSet(&set)))dwf->CreateFontCollectionFromFontSet(set.Get(),&fonts);}}
- const wchar_t*gameFont=L"Reconquista KR d00b8d76",*serif=L"Reconquista KR Serif d00b8d76";   // the 연표's own font (fontout_font 16 / 14)
+ const wchar_t*gameFont=L"Reconquista KR 466b5524",*serif=L"Reconquista KR Serif 466b5524";   // the 연표's own font (fontout_font 16 / 14)
  // the engine's GDI fonts (fontout_font 16,8 for cells and the description box, 14,7 for dates): a cell height of 16 / 14 in this
  // font is an em of 11.1 / 9.7, the width argument squeezes it across to 74.7% / 73.9% (measured on the game's 연표, 10-27)
  fCell=Format(gameFont,11.1f);fDateNew=Format(gameFont,11.5f);fNewCell=Format(gameFont,13.f,DWRITE_TEXT_ALIGNMENT_CENTER);fPanelTitle=Format(serif,19.f);fPanelDesc=Format(gameFont,14.f);for(auto*f:{fPanelTitle.Get(),fPanelDesc.Get()})if(f)f->SetWordWrapping(DWRITE_WORD_WRAPPING_WHOLE_WORD);   // 「되살/아남」: lines break between words
