@@ -103,8 +103,8 @@ static Variable* FCVar(uint32_t hash,const Variable*write=nullptr){for(auto&v:fc
   if(flowFast.value&&fcVisual>=0&&id==fcVisual){flowFast.value=flowWarmStage=1;fcStoryEntered=false;FastStubFinish();}
   if(flowFast.value&&id==fcTarget){flowFast.value=flowWarmStage=0;fcStoryEntered=false;FastStubFinish();fcVars[0].value=0;flowMark.value=fcPending+1;flowArriveTick=GetTickCount64();fcLoading=false;probeShots=0;FCMark(id);FCCover(false);
    *(int*)0x494894=*(int*)0x494898=*(int*)0x4948a0=0;
-   if(fcReplay){fcReplayStage=2;fcReplayPlayTick=GetTickCount64();if(!fcTitleBefore[0])GetWindowTextW(Game(),fcTitleBefore,256);SetWindowTextW(Game(),L"레콘키스타 · 다시보기 중 · Esc 끝내기 · F11 이야기 흐름");}
-   else if(fcProtected)SetWindowTextW(Game(),L"레콘키스타 · 검수 중 (저장 보호) · F11 이야기 흐름");
+   if(fcReplay){fcReplayStage=2;fcReplayPlayTick=GetTickCount64();if(!fcTitleBefore[0])GetWindowTextW(Game(),fcTitleBefore,256);GameTitle(L"레콩키스타 · 다시보기 중 · Esc 끝내기 · F11 이야기 흐름");}
+   else if(fcProtected)GameTitle(L"레콩키스타 · 검수 중 (저장 보호) · F11 이야기 흐름");
    char buf[160];sprintf_s(buf,"arrived order=%d gid=%d protected=%d replay=%d",flowMark.value,id,fcProtected,int(fcReplay));FCLog(buf);}}
  else v.value=write->value;}return &v;}return nullptr;}
 
@@ -164,7 +164,7 @@ static void FCReplayReturn(const char*why,int ctx){if(!fcReplay||fcReplayStage==
   for(uintptr_t p=*(uintptr_t*)0x5123d8;p;){uintptr_t next=*(uintptr_t*)(p+0x30);((void(__cdecl*)(void*))0x449ceb)((void*)p);p=next;}*(uintptr_t*)0x5123d8=0;((void(__cdecl*)())0x43ed20)();}
  else fcTitleQueued=true;
  int code=load?2:5;if(ctx==FC_IN_WAIT){*(int*)0x49467c=1;fcConvert=code;}else *(int*)0x494888=code;
- fcReopen=1;fcReopenChapter=fcReplayChapter;if(fcTitleBefore[0]){SetWindowTextW(Game(),fcTitleBefore);fcTitleBefore[0]=0;}
+ fcReopen=1;fcReopenChapter=fcReplayChapter;if(fcTitleBefore[0]){GameTitle(fcTitleBefore);fcTitleBefore[0]=0;}
  char b[120];sprintf_s(b,"replay_return why=%s load=%d ctx=%d chapter=%d",why,int(load),ctx,fcReplayChapter);FCLog(b);}
 
 // ------------------------------------------------------------------------------------------------ sound
@@ -930,6 +930,7 @@ static void OpenFlowChart(){Init();LONGLONG topen=Now();FCLog("open_request");if
 
 static WNDPROC fcPreviousProc=nullptr;
 static LRESULT CALLBACK FCGameProc(HWND h,UINT m,WPARAM w,LPARAM l){
+ if(m==WM_SETTEXT)return GameTitleText(h);
  if(m==WM_FCREOPEN){if(!fcOpen){fcCover=false;KillTimer(fcWindow,FC_COVER_TIMER);fcCoverText.clear();fcReplay=false;fcReplayStage=0;FCLog("replay_reopen");OpenFlowChart();}return 0;}
  if(fcCover&&!fcOpen&&((m>=WM_KEYFIRST&&m<=WM_KEYLAST)||(m>=WM_MOUSEFIRST&&m<=WM_MOUSELAST)))return 0;
  if(fcReplay&&fcReplayStage==2&&!fcOpen&&(m==WM_KEYDOWN||m==WM_KEYUP)&&w==VK_ESCAPE){if(m==WM_KEYDOWN&&!(l&(1L<<30)))FCReplayReturn("esc",FC_IN_WAIT);return 0;}
@@ -940,4 +941,4 @@ static LRESULT CALLBACK FCGameProc(HWND h,UINT m,WPARAM w,LPARAM l){
  if(fcOpen&&FCInputMessage(m))return 0;
  return CallWindowProcA(fcPreviousProc,h,m,w,l);
 }
-static void FCSubclass(HWND h){if(!fcPreviousProc){auto old=(WNDPROC)SetWindowLongPtrA(h,GWLP_WNDPROC,(LONG_PTR)FCGameProc);if(old){fcPreviousProc=old;FCLog("window_connected");}}FCLoad();}
+static void FCSubclass(HWND h){if(!fcPreviousProc){auto old=(WNDPROC)SetWindowLongPtrA(h,GWLP_WNDPROC,(LONG_PTR)FCGameProc);if(old){fcPreviousProc=old;FCLog("window_connected");GameTitle(titleWant);FCLog("window_title set");}}FCLoad();}

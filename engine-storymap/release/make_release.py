@@ -1,4 +1,4 @@
-"""레콘키스타 한국어 패치 배포 꾸러미 만들기 (Claude, 2026-11-21).
+"""레콩키스타 한국어 패치 배포 꾸러미 만들기 (Claude, 2026-11-21).
 
 길티 크라운 PC 패치(Y:\\AI\\gclx-release-1121)와 같은 꼴: 게임 폴더에 압축을 풀고 한국어패치_설치.bat.
   - 바뀐 원본 6개(exe·scenario.arc·data.arc·data1.arc·fastdata.arc·movie\\Recon_OP800_H.mpg)는 xdelta3 차분과 되돌림 차분.
@@ -136,7 +136,7 @@ def main():
     man['hd_png_kept'] = pngs_needed
 
     texts = make_texts(a.ver, a.trial, man)
-    tag = f'레콘키스타_한국어패치_{a.ver}'
+    tag = f'레콩키스타_한국어패치_{a.ver}'
     main_zip, hd_zip = dist / f'{tag}_본패치.zip', dist / f'{tag}_고화질묶음.zip'
     with zipfile.ZipFile(main_zip, 'w', zipfile.ZIP_DEFLATED, compresslevel=6) as z:
         for name, data in texts.items():
@@ -178,7 +178,7 @@ set "S32=%SystemRoot%\\System32"
 set "EXE={EXE}"
 set "FAILED="
 echo ============================================================
-echo  레콘키스타 한국어 패치 {ver} 설치
+echo  레콩키스타 한국어 패치 {ver} 설치
 echo ============================================================
 echo.
 if not exist "%EXE%" goto :notgame
@@ -267,7 +267,7 @@ set "S32=%SystemRoot%\\System32"
 set "EXE={EXE}"
 set "FAILED="
 echo ============================================================
-echo  레콘키스타 한국어 패치 제거
+echo  레콩키스타 한국어 패치 제거
 echo ============================================================
 echo.
 if not exist "%BK%\\installed.txt" goto :notinstalled
@@ -327,7 +327,7 @@ pause
 exit /b 1
 '''
     banner = '※ 시험 꾸러미입니다. 배포하지 마세요(번역·만든 사람 등은 아직 정해지지 않았습니다).\n\n' if trial else ''
-    readme = f'''{banner}레콘키스타 한국어 패치 {ver}
+    readme = f'''{banner}레콩키스타 한국어 패치 {ver}
 ================================================================
 
 ■ 대상

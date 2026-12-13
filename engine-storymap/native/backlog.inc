@@ -93,7 +93,7 @@ static void BacklogJump(){game=Game();int node=BacklogNode();char b[96];sprintf_
  FCEnsureWindow();if(!fcWindow)return;RECT r{};GetClientRect(game,&r);MoveWindow(fcWindow,0,0,r.right,r.bottom,TRUE);FCLayout();CaptureScene();fcOverScene=true;
  if(!BacklogAsk()||!FCPrepare(node,false,false)){fcOverScene=false;ShowWindow(fcWindow,SW_HIDE);SetFocus(game);FCFree(fcSceneShot);FCLog("backlog no");return;}
  // 12-03: leaving a replay by a 기록 jump is play from there: the saves go back to the player's folder, the title back
- if(fcReplay){fcReplay=false;fcReplayStage=0;fcProtected=false;FCLog("backlog leaves replay: savedata own");if(fcTitleBefore[0])SetWindowTextW(Game(),fcTitleBefore);fcTitleBefore[0]=0;}FCSound("push");FCCover(true,L"그 대사로 가는 중…");*(int*)0x49467c=1;FCLog("backlog go");}
+ if(fcReplay){fcReplay=false;fcReplayStage=0;fcProtected=false;FCLog("backlog leaves replay: savedata own");if(fcTitleBefore[0])GameTitle(fcTitleBefore);fcTitleBefore[0]=0;}FCSound("push");FCCover(true,L"그 대사로 가는 중…");*(int*)0x49467c=1;FCLog("backlog go");}
 // the game window's input (Input): in the 기록, Enter and the second click of a double click are the jump's
 static bool BacklogKey(UINT msg,WPARAM wp,LPARAM lp){if(!HistOpen())return false;static ULONGLONG lastDown=0;static LPARAM lastAt=0;
  if(msg==WM_KEYDOWN&&wp==VK_RETURN&&!(lp&(1L<<30))){PostMessageW(Game(),WM_APP+82,0,0);return true;}
