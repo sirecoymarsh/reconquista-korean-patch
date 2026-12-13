@@ -54,6 +54,10 @@ static Microsoft::WRL::ComPtr<IDXGISwapChain1> gpuSwap;
 static Microsoft::WRL::ComPtr<ID3D11RenderTargetView> gpuBackRtv;
 static Microsoft::WRL::ComPtr<ID3D11VertexShader> gpuVsQuad;
 static Microsoft::WRL::ComPtr<ID3D11PixelShader> gpuPsCopy, gpuPsAlpha, gpuPsMask, gpuPsMaskDst, gpuPsLine, gpuPsTransform, gpuPsTransformMask, gpuPsPresent, gpuPsOverlay;
+// 12-10 (네이티브): gpuFlags = the compositor shaders are the F ones (alpha of a BGRA page = picture 1 / text 0) with the
+// dual-source gpuBsAlpha; gpuNative = the 네이티브 Present shaders exist too. RECON_OFF=native turns both off.
+static Microsoft::WRL::ComPtr<ID3D11PixelShader> gpuPsNativeBlocks, gpuPsPresentNative;
+static bool gpuFlags = false, gpuNative = false;
 static Microsoft::WRL::ComPtr<ID3D11InputLayout> gpuLayout;
 static Microsoft::WRL::ComPtr<ID3D11Buffer> gpuVsCB, gpuTfCB, gpuPrCB, gpuInstVB;
 static Microsoft::WRL::ComPtr<ID3D11SamplerState> gpuSampPoint, gpuSampLinear;
@@ -152,16 +156,32 @@ static bool GpuInit() {
         }
     }
     bool ok = true;
+    // 12-10 (네이티브): the F compositor shaders need dual-source blending; without it (or with RECON_OFF=native) the
+    // shaders stay as before and 네이티브 shows as 원본.
+    gpuFlags = !Off(OFF_NATIVE);
+    Microsoft::WRL::ComPtr<ID3D11BlendState> bsDual;
+    if (gpuFlags) {
+        D3D11_BLEND_DESC bd{}; auto& rt = bd.RenderTarget[0];
+        rt.BlendEnable = TRUE; rt.SrcBlend = D3D11_BLEND_SRC1_ALPHA; rt.DestBlend = D3D11_BLEND_INV_SRC1_ALPHA; rt.BlendOp = D3D11_BLEND_OP_ADD;
+        rt.SrcBlendAlpha = D3D11_BLEND_SRC1_ALPHA; rt.DestBlendAlpha = D3D11_BLEND_INV_SRC1_ALPHA; rt.BlendOpAlpha = D3D11_BLEND_OP_ADD;
+        rt.RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
+        gpuFlags = SUCCEEDED(gpuDev->CreateBlendState(&bd, &bsDual));
+    }
+    auto makePS = [&](const unsigned char* code, size_t size, Microsoft::WRL::ComPtr<ID3D11PixelShader>& out) {
+        return SUCCEEDED(gpuDev->CreatePixelShader(code, size, nullptr, &out));
+    };
     ok = ok && SUCCEEDED(gpuDev->CreateVertexShader(g_VsQuad, sizeof(g_VsQuad), nullptr, &gpuVsQuad));
-    ok = ok && SUCCEEDED(gpuDev->CreatePixelShader(g_PsCopy, sizeof(g_PsCopy), nullptr, &gpuPsCopy));
-    ok = ok && SUCCEEDED(gpuDev->CreatePixelShader(g_PsAlpha, sizeof(g_PsAlpha), nullptr, &gpuPsAlpha));
-    ok = ok && SUCCEEDED(gpuDev->CreatePixelShader(g_PsMask, sizeof(g_PsMask), nullptr, &gpuPsMask));
-    ok = ok && SUCCEEDED(gpuDev->CreatePixelShader(g_PsMaskDst, sizeof(g_PsMaskDst), nullptr, &gpuPsMaskDst));
-    ok = ok && SUCCEEDED(gpuDev->CreatePixelShader(g_PsLineBlend, sizeof(g_PsLineBlend), nullptr, &gpuPsLine));
-    ok = ok && SUCCEEDED(gpuDev->CreatePixelShader(g_PsTransform, sizeof(g_PsTransform), nullptr, &gpuPsTransform));
-    ok = ok && SUCCEEDED(gpuDev->CreatePixelShader(g_PsTransformMask, sizeof(g_PsTransformMask), nullptr, &gpuPsTransformMask));
-    ok = ok && SUCCEEDED(gpuDev->CreatePixelShader(g_PsPresentFant, sizeof(g_PsPresentFant), nullptr, &gpuPsPresent));
-    ok = ok && SUCCEEDED(gpuDev->CreatePixelShader(g_PsOverlay, sizeof(g_PsOverlay), nullptr, &gpuPsOverlay));
+    ok = ok && (gpuFlags ? makePS(g_PsCopyF, sizeof(g_PsCopyF), gpuPsCopy) : makePS(g_PsCopy, sizeof(g_PsCopy), gpuPsCopy));
+    ok = ok && (gpuFlags ? makePS(g_PsAlphaF, sizeof(g_PsAlphaF), gpuPsAlpha) : makePS(g_PsAlpha, sizeof(g_PsAlpha), gpuPsAlpha));
+    ok = ok && (gpuFlags ? makePS(g_PsMaskF, sizeof(g_PsMaskF), gpuPsMask) : makePS(g_PsMask, sizeof(g_PsMask), gpuPsMask));
+    ok = ok && makePS(g_PsMaskDst, sizeof(g_PsMaskDst), gpuPsMaskDst);
+    ok = ok && (gpuFlags ? makePS(g_PsLineBlendF, sizeof(g_PsLineBlendF), gpuPsLine) : makePS(g_PsLineBlend, sizeof(g_PsLineBlend), gpuPsLine));
+    ok = ok && (gpuFlags ? makePS(g_PsTransformF, sizeof(g_PsTransformF), gpuPsTransform) : makePS(g_PsTransform, sizeof(g_PsTransform), gpuPsTransform));
+    ok = ok && makePS(g_PsTransformMask, sizeof(g_PsTransformMask), gpuPsTransformMask);
+    ok = ok && makePS(g_PsPresentFant, sizeof(g_PsPresentFant), gpuPsPresent);
+    ok = ok && makePS(g_PsOverlay, sizeof(g_PsOverlay), gpuPsOverlay);
+    gpuNative = ok && gpuFlags && makePS(g_PsNativeBlocks, sizeof(g_PsNativeBlocks), gpuPsNativeBlocks)
+                && makePS(g_PsPresentNative, sizeof(g_PsPresentNative), gpuPsPresentNative);
 
     D3D11_INPUT_ELEMENT_DESC ied[] = {
         { "INST", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, 0,  D3D11_INPUT_PER_INSTANCE_DATA, 1 },
@@ -200,6 +220,7 @@ static bool GpuInit() {
             && makeBS(TRUE, D3D11_BLEND_SRC_ALPHA, D3D11_BLEND_INV_SRC_ALPHA, gpuBsAlpha)
             && makeBS(TRUE, D3D11_BLEND_ZERO, D3D11_BLEND_SRC_COLOR, gpuBsMulMask)
             && makeBS(TRUE, D3D11_BLEND_ONE, D3D11_BLEND_INV_SRC_ALPHA, gpuBsPremul);
+    if (ok && gpuFlags) gpuBsAlpha = bsDual;   // Alpha, Mask, LineBlend and a masked Transform: same RGB, the flag in alpha
 
     D3D11_TEXTURE2D_DESC pd{ 256, 1, 1, 1, DXGI_FORMAT_B8G8R8A8_UNORM, {1, 0}, D3D11_USAGE_DYNAMIC, D3D11_BIND_SHADER_RESOURCE, D3D11_CPU_ACCESS_WRITE, 0 };
     ok = ok && SUCCEEDED(gpuDev->CreateTexture2D(&pd, nullptr, &gpuPalTex)) && SUCCEEDED(gpuDev->CreateShaderResourceView(gpuPalTex.Get(), nullptr, &gpuPalSrv));
@@ -212,7 +233,7 @@ static bool GpuInit() {
     gpuOn = true;
     DXGI_ADAPTER_DESC desc{}; adapter->GetDesc(&desc);
     char adName[128]{}; WideCharToMultiByte(CP_UTF8, 0, desc.Description, -1, adName, sizeof(adName), nullptr, nullptr);
-    if (logFile) { fprintf(logFile, "gpu_init ok adapter=%s fl=%x tearing=%d vram_cache_mb=%u\n", adName, unsigned(got), int(gpuTearing), unsigned(gpuCacheLimit >> 20)); fflush(logFile); }
+    if (logFile) { fprintf(logFile, "gpu_init ok adapter=%s fl=%x tearing=%d vram_cache_mb=%u flags=%d native=%d\n", adName, unsigned(got), int(gpuTearing), unsigned(gpuCacheLimit >> 20), int(gpuFlags), int(gpuNative)); fflush(logFile); }
     return true;
 }
 
@@ -805,11 +826,52 @@ static void GpuUpdateAutoSign(int rate, int vw, int vh) {
     SelectObject(mdc, of); SelectObject(mdc, old); DeleteObject(dib); DeleteDC(mdc);
 }
 
-static bool GpuPresentFrame(HWND hwnd, int x, int y, int w, int h, int sx, int sy, int sw, int sh, const GpuTex& srcTex) {
+// 12-10 (네이티브): the 1x picture of a 4x page (PS 14: one texel per 4x4 block, alpha 1 where it is all picture) into
+// gpuNativeBlocks, which PsPresentNative reads in t3. Sets its own state; the callers set all of theirs after it.
+static GpuTex gpuNativeBlocks;
+static bool GpuNativeBlocks(const GpuTex& srcTex) {
+    if (!gpuNative || !srcTex.Valid() || srcTex.fmt == DXGI_FORMAT_R8_UNORM || (srcTex.w & 3) || (srcTex.h & 3)) return false;
+    int bw = srcTex.w / 4, bh = srcTex.h / 4;
+    if (!gpuNativeBlocks.Valid() || gpuNativeBlocks.w != bw || gpuNativeBlocks.h != bh) {
+        gpuNativeBlocks.Reset();
+        gpuNativeBlocks = GpuAllocRT(bw, bh, DXGI_FORMAT_B8G8R8A8_UNORM);
+        if (!gpuNativeBlocks.Valid()) return false;
+    }
+    ID3D11ShaderResourceView* nulls[4]{}; gpuCtx->PSSetShaderResources(0, 4, nulls);
+    ID3D11RenderTargetView* rtv = gpuNativeBlocks.rtv.Get();
+    gpuCtx->OMSetRenderTargets(1, &rtv, nullptr);
+    D3D11_VIEWPORT vp{ 0, 0, float(bw), float(bh), 0, 1 };
+    gpuCtx->RSSetViewports(1, &vp);
+    D3D11_MAPPED_SUBRESOURCE ms{};
+    if (FAILED(gpuCtx->Map(gpuVsCB.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &ms))) return false;
+    *(GpuVsCB*)ms.pData = { 1.0f / float(bw), 1.0f / float(bh), 0, 0 };
+    gpuCtx->Unmap(gpuVsCB.Get(), 0);
+    if (FAILED(gpuCtx->Map(gpuInstVB.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &ms))) return false;
+    *(GpuQuadInst*)ms.pData = GpuQuadInst{ { 0, 0, float(bw), float(bh) }, {0,0,1,1}, {0,0,1,1}, {0,0,0,0} };
+    gpuCtx->Unmap(gpuInstVB.Get(), 0);
+    UINT stride = sizeof(GpuQuadInst), vbOff = 0; ID3D11Buffer* vb = gpuInstVB.Get();
+    gpuCtx->IASetInputLayout(gpuLayout.Get());
+    gpuCtx->IASetVertexBuffers(0, 1, &vb, &stride, &vbOff);
+    gpuCtx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+    gpuCtx->VSSetShader(gpuVsQuad.Get(), nullptr, 0);
+    ID3D11Buffer* vsCbs[] = { gpuVsCB.Get() }; gpuCtx->VSSetConstantBuffers(0, 1, vsCbs);
+    gpuCtx->RSSetState(gpuRast.Get());
+    gpuCtx->PSSetShader(gpuPsNativeBlocks.Get(), nullptr, 0);
+    ID3D11ShaderResourceView* srvs[1] = { srcTex.srv.Get() }; gpuCtx->PSSetShaderResources(0, 1, srvs);
+    gpuCtx->OMSetBlendState(gpuBsOpaque.Get(), nullptr, 0xFFFFFFFFu);
+    gpuCtx->DrawInstanced(4, 1, 0, 0);
+    gpuCtx->PSSetShaderResources(0, 1, nulls);
+    return true;
+}
+
+// native (12-10): 네이티브 — the picture scaled from its 1x pixels linearly (PsPresentNative) instead of the 4x page's
+// Fant; only while the window is at least the 1x size (smaller, both are the same Fant).
+static bool GpuPresentFrame(HWND hwnd, int x, int y, int w, int h, int sx, int sy, int sw, int sh, const GpuTex& srcTex, bool native = false) {
     if (!gpuOn || !srcTex.Valid() || !GpuSyncCanvas(hwnd)) return false;
     GpuFlush();
     LONGLONG t0 = Now();
-    ID3D11ShaderResourceView* nulls[3]{}; gpuCtx->PSSetShaderResources(0, 3, nulls);
+    bool useNative = native && w >= sw && h >= sh && GpuNativeBlocks(srcTex);
+    ID3D11ShaderResourceView* nulls[4]{}; gpuCtx->PSSetShaderResources(0, 4, nulls);
     ID3D11RenderTargetView* rtv = gpuBackRtv.Get();
     gpuCtx->OMSetRenderTargets(1, &rtv, nullptr);
     const float black[4] = { 0, 0, 0, 1 };
@@ -843,10 +905,11 @@ static bool GpuPresentFrame(HWND hwnd, int x, int y, int w, int h, int sx, int s
     gpuCtx->VSSetShader(gpuVsQuad.Get(), nullptr, 0);
     ID3D11Buffer* vsCbs[] = { gpuVsCB.Get() }; gpuCtx->VSSetConstantBuffers(0, 1, vsCbs);
     gpuCtx->RSSetState(gpuRast.Get());
-    gpuCtx->PSSetShader(gpuPsPresent.Get(), nullptr, 0);
+    gpuCtx->PSSetShader(useNative ? gpuPsPresentNative.Get() : gpuPsPresent.Get(), nullptr, 0);
     ID3D11Buffer* psCbs[3] = { gpuVsCB.Get(), gpuTfCB.Get(), gpuPrCB.Get() }; gpuCtx->PSSetConstantBuffers(0, 3, psCbs);
     ID3D11SamplerState* samps[2] = { gpuSampPoint.Get(), gpuSampLinear.Get() }; gpuCtx->PSSetSamplers(0, 2, samps);
-    ID3D11ShaderResourceView* srvs[1] = { srcTex.srv.Get() }; gpuCtx->PSSetShaderResources(0, 1, srvs);
+    ID3D11ShaderResourceView* srvs[4] = { srcTex.srv.Get(), nullptr, nullptr, useNative ? gpuNativeBlocks.srv.Get() : nullptr };
+    gpuCtx->PSSetShaderResources(0, 4, srvs);
     gpuCtx->OMSetBlendState(gpuBsOpaque.Get(), nullptr, 0xFFFFFFFFu);
     gpuCtx->DrawInstanced(4, 1, 0, 0);
 
@@ -865,7 +928,7 @@ static bool GpuPresentFrame(HWND hwnd, int x, int y, int w, int h, int sx, int s
             gpuCtx->DrawInstanced(4, 1, 0, 0);
         }
     }
-    gpuCtx->PSSetShaderResources(0, 3, nulls);
+    gpuCtx->PSSetShaderResources(0, 4, nulls);
     HRESULT hr = gpuSwap->Present(0, 0);
     // Test only (RECON_TEST_GPU_LOSS=n): after n good presents act as if the device was lost, to exercise the fallback.
     static const long testLossAt = [] { wchar_t v[16]{}; return GetEnvironmentVariableW(L"RECON_TEST_GPU_LOSS", v, 16) ? _wtol(v) : 0L; }();
@@ -890,16 +953,19 @@ static void GpuDropAfterLoss() {
     if (gpuCtx) { ID3D11RenderTargetView* none = nullptr; gpuCtx->OMSetRenderTargets(1, &none, nullptr); }
     gpuBackRtv.Reset();
     gpuSwap.Reset();
+    gpuNativeBlocks.Reset();
     if (gpuCanvas) { if (IsWindow(gpuCanvas)) DestroyWindow(gpuCanvas); gpuCanvas = nullptr; }
 }
 
 // Fast GPU downscale + BGRA readback for flow.inc CaptureScene() (~0.4 ms instead of 70 ms GDI StretchDIBits)
-static bool GpuReadbackScaledBGRA(const GpuTex& srcTex, int dstW, int dstH, std::vector<uint8_t>& outBGRA) {
+// native (12-10, tests): the picture as 네이티브 presents it (GpuPresentFrame), when dst is at least the 1x size.
+static bool GpuReadbackScaledBGRA(const GpuTex& srcTex, int dstW, int dstH, std::vector<uint8_t>& outBGRA, bool native = false) {
     if (!gpuOn || !srcTex.Valid() || dstW <= 0 || dstH <= 0) return false;
     GpuFlush();
+    bool useNative = native && dstW >= srcTex.w / 4 && dstH >= srcTex.h / 4 && GpuNativeBlocks(srcTex);
     GpuTex rt = GpuAllocRT(dstW, dstH, DXGI_FORMAT_B8G8R8A8_UNORM);
     if (!rt.Valid()) return false;
-    ID3D11ShaderResourceView* nulls[3]{}; gpuCtx->PSSetShaderResources(0, 3, nulls);
+    ID3D11ShaderResourceView* nulls[4]{}; gpuCtx->PSSetShaderResources(0, 4, nulls);
     ID3D11RenderTargetView* rtv = rt.rtv.Get();
     gpuCtx->OMSetRenderTargets(1, &rtv, nullptr);
     D3D11_VIEWPORT vp{ 0, 0, float(dstW), float(dstH), 0, 1 };
@@ -928,13 +994,14 @@ static bool GpuReadbackScaledBGRA(const GpuTex& srcTex, int dstW, int dstH, std:
     gpuCtx->VSSetShader(gpuVsQuad.Get(), nullptr, 0);
     ID3D11Buffer* vsCbs[] = { gpuVsCB.Get() }; gpuCtx->VSSetConstantBuffers(0, 1, vsCbs);
     gpuCtx->RSSetState(gpuRast.Get());
-    gpuCtx->PSSetShader(gpuPsPresent.Get(), nullptr, 0);
+    gpuCtx->PSSetShader(useNative ? gpuPsPresentNative.Get() : gpuPsPresent.Get(), nullptr, 0);
     ID3D11Buffer* psCbs[3] = { gpuVsCB.Get(), gpuTfCB.Get(), gpuPrCB.Get() }; gpuCtx->PSSetConstantBuffers(0, 3, psCbs);
     ID3D11SamplerState* samps[2] = { gpuSampPoint.Get(), gpuSampLinear.Get() }; gpuCtx->PSSetSamplers(0, 2, samps);
-    ID3D11ShaderResourceView* srvs[1] = { srcTex.srv.Get() }; gpuCtx->PSSetShaderResources(0, 1, srvs);
+    ID3D11ShaderResourceView* srvs[4] = { srcTex.srv.Get(), nullptr, nullptr, useNative ? gpuNativeBlocks.srv.Get() : nullptr };
+    gpuCtx->PSSetShaderResources(0, 4, srvs);
     gpuCtx->OMSetBlendState(gpuBsOpaque.Get(), nullptr, 0xFFFFFFFFu);
     gpuCtx->DrawInstanced(4, 1, 0, 0);
-    gpuCtx->PSSetShaderResources(0, 3, nulls);
+    gpuCtx->PSSetShaderResources(0, 4, nulls);
 
     D3D11_TEXTURE2D_DESC td{ UINT(dstW), UINT(dstH), 1, 1, DXGI_FORMAT_B8G8R8A8_UNORM, {1, 0}, D3D11_USAGE_STAGING, 0, D3D11_CPU_ACCESS_READ, 0 };
     Microsoft::WRL::ComPtr<ID3D11Texture2D> stg;
@@ -977,6 +1044,23 @@ static bool GpuReadback(const GpuTex& src, std::vector<unsigned char>& out, int 
         for (int y = 0; y < readFrom->h; y++)
             UnpackBGRA32toBGR24(out.data() + size_t(y) * dstPitch, (const uint8_t*)ms.pData + size_t(y) * ms.RowPitch, readFrom->w);
     }
+    gpuCtx->Unmap(stg.Get(), 0);
+    return true;
+}
+
+// Probe (12-10): a BGRA page as it is, its alpha (the picture/text flag of the 네이티브 Present) included.
+static bool GpuReadbackBGRA(const GpuTex& src, std::vector<uint8_t>& out) {
+    if (!gpuOn || !src.Valid() || src.fmt != DXGI_FORMAT_B8G8R8A8_UNORM) return false;
+    GpuFlush();
+    D3D11_TEXTURE2D_DESC td{ UINT(src.w), UINT(src.h), 1, 1, src.fmt, {1, 0}, D3D11_USAGE_STAGING, 0, D3D11_CPU_ACCESS_READ, 0 };
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> stg;
+    if (FAILED(gpuDev->CreateTexture2D(&td, nullptr, &stg))) return false;
+    gpuCtx->CopyResource(stg.Get(), src.tex.Get());
+    D3D11_MAPPED_SUBRESOURCE ms{};
+    if (FAILED(gpuCtx->Map(stg.Get(), 0, D3D11_MAP_READ, 0, &ms))) return false;
+    out.resize(size_t(src.w) * size_t(src.h) * 4);
+    for (int y = 0; y < src.h; y++)
+        memcpy(out.data() + size_t(y) * size_t(src.w) * 4, (const uint8_t*)ms.pData + size_t(y) * ms.RowPitch, size_t(src.w) * 4);
     gpuCtx->Unmap(stg.Get(), 0);
     return true;
 }

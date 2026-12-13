@@ -49,10 +49,14 @@ static const int SIGN_X=637,SIGN_Y=440,SIGN_W=106,SIGN_H=16;
 // story map after its D2D target was lost), iconcolor (A4: view-switch icon back to purple over red).
 // Review fix (12-04 2nd): stage2ui (pictures really loaded during a jump's fast stage keep their 4x work for what they are drawn
 // into there, so the text box, its buttons and side panel composed then are not left 1x at arrival).
+// 12-10: native (the CG choice's 네이티브: the GPU compositor carries no picture/text flag and Present stays Fant, so 네이티브
+// shows as 원본).
+// 12-10: freeall (the engine's free-every-unkept-picture at a script restart — a 흐름 jump — is not followed by the
+// bookkeeping Free does, and Join no longer checks its picture is still in the engine's list).
 enum {OFF_CRC=1,OFF_POOL=2,OFF_TRASH=4,OFF_BLANK=8,OFF_REUSE=16,OFF_PAR=32,OFF_ASYNC=64,OFF_DEFER=128,OFF_ALT=256,OFF_AHEAD=512,OFF_COVER=1024,OFF_SPARSE=2048,OFF_GPU=4096,
-      OFF_VIEWHOLD=1u<<13,OFF_LOSSFIX=1u<<14,OFF_CARDLINES=1u<<15,OFF_CANCELFREE=1u<<16,OFF_PLATE4K=1u<<17,OFF_RECYCLEFLUSH=1u<<18,OFF_REDRAWLOST=1u<<19,OFF_ICONCOLOR=1u<<20,OFF_STAGE2UI=1u<<21,OFF_BACKLOGNAME=1u<<22,OFF_BACKLOGEXACT=1u<<23};
+      OFF_VIEWHOLD=1u<<13,OFF_LOSSFIX=1u<<14,OFF_CARDLINES=1u<<15,OFF_CANCELFREE=1u<<16,OFF_PLATE4K=1u<<17,OFF_RECYCLEFLUSH=1u<<18,OFF_REDRAWLOST=1u<<19,OFF_ICONCOLOR=1u<<20,OFF_STAGE2UI=1u<<21,OFF_BACKLOGNAME=1u<<22,OFF_BACKLOGEXACT=1u<<23,OFF_NATIVE=1u<<24,OFF_FREEALL=1u<<25};
 static bool Off(unsigned f){static const unsigned mask=[]{wchar_t v[256]{};unsigned m=0;if(GetEnvironmentVariableW(L"RECON_OFF",v,256)){const wchar_t*names[]={L"crc",L"pool",L"trash",L"blank",L"reuse",L"par",L"async",L"defer",L"alt",L"ahead",L"cover",L"sparse",L"gpu",
-   L"viewhold",L"lossfix",L"cardlines",L"cancelfree",L"plate4k",L"recycleflush",L"redrawlost",L"iconcolor",L"stage2ui",L"backlogname",L"backlogexact"};
+   L"viewhold",L"lossfix",L"cardlines",L"cancelfree",L"plate4k",L"recycleflush",L"redrawlost",L"iconcolor",L"stage2ui",L"backlogname",L"backlogexact",L"native",L"freeall"};
   for(unsigned i=0;i<std::size(names);i++)if(wcsstr(v,names[i]))m|=1u<<i;}return m;}();return (mask&f)!=0;}
 static FILE* logFile=nullptr;static LARGE_INTEGER freq{};
 static bool perf=false,probe=false,hitch=false;
@@ -80,7 +84,10 @@ static uint64_t Fingerprint(Bitmap*b){static const bool crc=[]{int r[4];__cpuid(
 #include "cg_keys.inc"
 #include "ui_keys.inc"
 static bool hdPack=false;   // the 4K pictures are installed (the release's 고화질 묶음: hires or hires-jxl beside the DLL)
-static bool cg4k=true,cgDesired=true,cgPending=false,cgApplyFailed=false;static unsigned cgRetries=0;static ULONGLONG cgRetryAt=0;static void QualityStatus();static int decoding=0;static uint64_t revisionClock=0;
+// cgNative (12-10): 네이티브 chosen — the 1x pictures scaled linearly at Present (GpuPresentFrame) while 원본 pictures are
+// shown (no 4K swapped in); cg-quality.ini cg_native. NativeShown: what Present does now.
+static bool cgNative=false;
+static bool cg4k=true,cgDesired=true,cgPending=false,cgApplyFailed=false;static bool NativeShown(){return cgNative&&!(hdPack&&cg4k)&&!Off(OFF_NATIVE);}static unsigned cgRetries=0;static ULONGLONG cgRetryAt=0;static void QualityStatus();static int decoding=0;static uint64_t revisionClock=0;
 static bool IsCG(uint32_t key){return std::binary_search(std::begin(cgKeys),std::end(cgKeys),key)||std::binary_search(std::begin(uiKeys),std::end(uiKeys),key);}
 static void Dirty(Shadow*s,Box r){if(!s||r.w<=0||r.h<=0)return;s->revision=++revisionClock;
  if(s->dirty.w<=0||s->dirty.h<=0)s->dirty=r;else{int x=std::min(s->dirty.x,r.x),y=std::min(s->dirty.y,r.y);s->dirty={x,y,std::max(s->dirty.x+s->dirty.w,r.x+r.w)-x,std::max(s->dirty.y+s->dirty.h,r.y+r.h)-y};}}
@@ -113,12 +120,14 @@ static void Init(){if(initialized)return;initialized=true;CrashlogInstall();perf
  wchar_t path[MAX_PATH];swprintf_s(path,L"%s\\hires-runtime.log",root);logFile=_wfsopen(path,L"w",_SH_DENYNO); QueryPerformanceFrequency(&freq);
  CoInitializeEx(nullptr,COINIT_MULTITHREADED);CoCreateInstance(CLSID_WICImagingFactory,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&wic));
  wchar_t reviewPath[MAX_PATH];swprintf_s(reviewPath,L"%s\\review-unlock.enabled",root);reviewEnabled=GetFileAttributesW(reviewPath)!=INVALID_FILE_ATTRIBUTES;
- swprintf_s(path,L"%s\\cg-quality.ini",root);cg4k=GetPrivateProfileIntW(L"graphics",L"cg_4k",1,path)!=0;cgDesired=cg4k;
+ swprintf_s(path,L"%s\\cg-quality.ini",root);cg4k=GetPrivateProfileIntW(L"graphics",L"cg_4k",1,path)!=0;cgDesired=cg4k;cgNative=GetPrivateProfileIntW(L"graphics",L"cg_native",0,path)!=0;
  for(auto dir:{L"hires-jxl",L"hires"}){swprintf_s(path,L"%s\\%s\\*",root,dir);WIN32_FIND_DATAW fd{};HANDLE h=FindFirstFileW(path,&fd);if(h==INVALID_HANDLE_VALUE)continue;do{if(!(fd.dwFileAttributes&FILE_ATTRIBUTE_DIRECTORY)){hdPack=true;break;}}while(FindNextFileW(h,&fd));FindClose(h);if(hdPack)break;}
  GpuInit();DeferInit();PrefetchStartupUI();
  if(logFile){fprintf(logFile,"Reconquista HD v1-turbo logical=800x600 backing=3200x2400 dpi_aware=%d gpu=%d\n",IsProcessDPIAware(),int(gpuOn));fflush(logFile);}}
 static Box Clip(Bitmap* b,Box r){int ex=std::min(b->w,r.x+std::max(0,r.w)),ey=std::min(b->h,r.y+std::max(0,r.h));r.x=std::max(0,r.x);r.y=std::max(0,r.y);r.w=std::max(0,ex-r.x);r.h=std::max(0,ey-r.y);return r;}
 static bool Valid(Bitmap* b){return b&&b->pixels&&b->w>0&&b->h>0&&b->w<=8192&&b->h<=8192&&b->pitch>0&&uint64_t(b->w)*b->h<16000000;}
+// 12-10: every picture the engine holds is on its list (head 0x56a6ac, linked by next; both of its frees unlink first).
+static bool PictureLive(Bitmap* b){for(Bitmap*p=*(Bitmap**)0x56a6ac;p;p=(Bitmap*)p->next)if(p==b)return true;return false;}
 static void Snapshot(Shadow* s,Bitmap* b,Box box){box=Clip(b,box);int ch=b->format?1:3;for(int y=box.y;y<box.y+box.h;y++)memcpy(s->snapshot.data()+y*b->pitch+box.x*ch,b->pixels+y*b->pitch+box.x*ch,box.w*ch);Dirty(s,box);}
 // A low-res pixel becomes a 4x4 block. A run of pixels is widened into the block's first 4x row, and that span is copied
 // to the other three rows and to the other-quality copy: the same bytes as writing each pixel 16 times, at a fraction of
@@ -410,6 +419,8 @@ static bool SubmitDecode(DecodeJob*j){if(!(j->done=CreateEventW(nullptr,TRUE,FAL
  AcquireSRWLockExclusive(&decodeLock);decodeQueue.push_back(j);ReleaseSRWLockExclusive(&decodeLock);WakeConditionVariable(&decodeWake);return true;}
 static void Join(Shadow*s){DecodeJob*j=s->job;if(!j)return;s->job=nullptr;LONGLONG t=Now();WaitForSingleObject(j->done,INFINITE);double waited=Ms(t);CloseHandle(j->done);if(perf)pDecode+=waited;
  Bitmap*b=j->b;if(j->jxlFailed)JxlFailed(j->patch?j->baseKey:j->key,"decode");
+ // 12-10: a picture the engine freed without Free (see FreeAll) is never read here; its decode is dropped.
+ if(!Off(OFF_FREEALL)&&!PictureLive(b)){if(logFile){fprintf(logFile,"decode_orphan key=%08x\n",j->key);fflush(logFile);}delete j;return;}
  if(j->toGpu){
   if(SUCCEEDED(j->hr)&&j->patch&&!j->gpuTex.Valid()&&j->gpuBase.Valid()&&!j->patchBuf.empty()){
    j->gpuTex=GpuMakePatchedSprite(j->gpuBase,j->patchBuf.data(),j->patchPitch,j->patchFmt,{j->box.x*4,j->box.y*4,j->box.w*4,j->box.h*4});
@@ -637,6 +648,19 @@ static int __cdecl Free(Bitmap* b,int force){
  if(b && !force && b->keep)return oldFree(b,force);
  if(b){fastStubs.erase(b);fastStubMeta.erase(b);FastStubPoolRemove(b);stage2Real.erase(b);stage2Lifted.erase(b);}
  HitchTime ht(hFreeMs);assets.erase(b);ForgetShadow(b);return oldFree(b,force);}
+// 12-10: the engine's "free every unkept picture" (0x43b020, from the script restart 0x4370d0 a 흐름 jump does) frees them
+// itself, not through Free (0x43afb0). Their shadows, asset tags and pending 4K decodes stayed behind: the next quality change
+// joined a decode whose picture was gone and read its size from freed memory (gpu_alloc_fail w=4 h=<a pointer>, since 12-04),
+// and a new picture at a freed address met the old shadow (shadow_recreated). Do Free's bookkeeping for each picture it is
+// about to free (keep!=0 ones it leaves alone, as Free does). RECON_OFF=freeall skips this.
+using FreeAllFn=void(__cdecl*)();static FreeAllFn oldFreeAll;
+static void __cdecl FreeAll(){
+ if(!Off(OFF_FREEALL)){HitchTime ht(hFreeMs);unsigned n=0,forgot=0,jobs=0;
+  for(Bitmap*b=*(Bitmap**)0x56a6ac,*next=nullptr;b;b=next){next=(Bitmap*)b->next;if(b->keep)continue;n++;
+   fastStubs.erase(b);fastStubMeta.erase(b);FastStubPoolRemove(b);stage2Real.erase(b);stage2Lifted.erase(b);assets.erase(b);
+   if(auto it=shadows.find(b);it!=shadows.end()){forgot++;if(it->second->job)jobs++;ForgetShadow(b);}}
+  if(logFile){fprintf(logFile,"free_all pictures=%u shadows=%u pending_decodes=%u\n",n,forgot,jobs);fflush(logFile);}}
+ oldFreeAll();}
 using CopyFn=void(__cdecl*)(Bitmap*,Box*,Bitmap*,Box*);using AlphaFn=void(__cdecl*)(Bitmap*,Box*,Bitmap*,Box*,int);using TransformFn=void(__cdecl*)(Bitmap*,Box*,Bitmap*,Box*,double,double,double);
 static CopyFn oldCopy,oldSwap;static AlphaFn oldAlpha,oldMask;static TransformFn oldTransform;
 // One large 4x Copy/Mask/Alpha blit split into row bands over persistent workers. The engine's loops (0x442870, 0x440640,
@@ -934,7 +958,7 @@ static void ApplyDisplayMode(int full,bool honorStartup){Init();SettleAll();auto
  *(int*)0x56ac78=0;
  if(fullscreen){desired=mi.rcMonitor;SetMenu(game,nullptr);SetWindowLongA(game,GWL_STYLE,WS_POPUP|WS_CLIPCHILDREN|(probe?0:WS_VISIBLE));SetWindowPos(game,HWND_TOP,probe?-20000:mi.rcMonitor.left,probe?-20000:mi.rcMonitor.top,mi.rcMonitor.right-mi.rcMonitor.left,mi.rcMonitor.bottom-mi.rcMonitor.top,SWP_FRAMECHANGED|SWP_NOACTIVATE|SWP_NOREDRAW);}
  else{SetWindowLongA(game,GWL_STYLE,(probe?(oldStyle&~WS_VISIBLE):oldStyle)|WS_CLIPCHILDREN);SetMenu(game,oldMenu);RECT rc{0,0,1600,1200};int maxh=mi.rcWork.bottom-mi.rcWork.top-80;if(rc.bottom>maxh){rc.bottom=maxh;rc.right=maxh*4/3;}AdjustWindowRect(&rc,oldStyle,oldMenu!=nullptr);desired={mi.rcWork.left+40,mi.rcWork.top+30,mi.rcWork.left+40+rc.right-rc.left,mi.rcWork.top+30+rc.bottom-rc.top};SetWindowPos(game,HWND_NOTOPMOST,probe?-20000:desired.left,probe?-20000:desired.top,rc.right-rc.left,rc.bottom-rc.top,SWP_FRAMECHANGED|SWP_NOACTIVATE|SWP_NOREDRAW);}
- if(perf&&logFile){fprintf(logFile,"perf_mode request=%d serial=%u winapi_ms=%.3f\n",full,pMode,Ms(tmode));fflush(logFile);}GetWindowRect(game,&lastModeRect);lastModeMonitor=modeMonitor;lastMonitorRect=mi.rcMonitor;if(gpuOn)GpuSyncCanvas(game);if(fcOpen&&fcWindow){RECT cr{};GetClientRect(game,&cr);MoveWindow(fcWindow,0,0,cr.right,cr.bottom,TRUE);}SyncReviewButton();SyncQualityButton();SyncConfigButtons();FitMovie();InvalidateRect(game,nullptr,FALSE);if(probe)SetTimer(game,0x4844,2500,ProbeTimer);if(logFile){auto v=Viewport(game);RECT cr{};GetClientRect(game,&cr);fprintf(logFile,"mode full=%d viewport=%d,%d,%d,%d physical=%ldx%ld monitor=%ld,%ld,%ld,%ld cg4k=%d\n",full,v.x,v.y,v.w,v.h,cr.right,cr.bottom,mi.rcMonitor.left,mi.rcMonitor.top,mi.rcMonitor.right,mi.rcMonitor.bottom,cg4k);fflush(logFile);}}
+ if(perf&&logFile){fprintf(logFile,"perf_mode request=%d serial=%u winapi_ms=%.3f\n",full,pMode,Ms(tmode));fflush(logFile);}GetWindowRect(game,&lastModeRect);lastModeMonitor=modeMonitor;lastMonitorRect=mi.rcMonitor;if(gpuOn)GpuSyncCanvas(game);if(fcOpen&&fcWindow){RECT cr{};GetClientRect(game,&cr);MoveWindow(fcWindow,0,0,cr.right,cr.bottom,TRUE);}SyncReviewButton();SyncQualityButton();SyncConfigButtons();FitMovie();InvalidateRect(game,nullptr,FALSE);if(probe)SetTimer(game,0x4844,2500,ProbeTimer);if(logFile){auto v=Viewport(game);RECT cr{};GetClientRect(game,&cr);fprintf(logFile,"mode full=%d viewport=%d,%d,%d,%d physical=%ldx%ld monitor=%ld,%ld,%ld,%ld cg4k=%d native=%d\n",full,v.x,v.y,v.w,v.h,cr.right,cr.bottom,mi.rcMonitor.left,mi.rcMonitor.top,mi.rcMonitor.right,mi.rcMonitor.bottom,cg4k,int(NativeShown()));fflush(logFile);}}
 // Engine/user mode requests own the one-shot startup override; display refits must not consume it.
 static void __cdecl Mode(int full){ApplyDisplayMode(full,true);}
 // Refit after a display-mode change. Defer until the current Windows message has
@@ -1080,7 +1104,7 @@ static int WINAPI Present(HDC dc,int dx,int dy,int dw,int dh,int sx,int sy,int s
  LARGE_INTEGER t0,t1;QueryPerformanceCounter(&t0);nesting++;Shadow*s=nullptr;try{s=Get(b,{0,0,b->w,b->h},true);}catch(const std::bad_alloc&){}nesting--;auto tget=Now();auto v=Viewport(hwnd);RECT cr{};GetClientRect(hwnd,&cr);
  int x=v.x+MulDiv(dx,v.w,800),y=v.y+MulDiv(dy,v.h,600),w=MulDiv(dw,v.w,800),h=MulDiv(dh,v.h,600);
  int result=dh;
- if(gpuOn&&s&&s->gMain.Valid()&&rop==SRCCOPY&&GpuPresentFrame(hwnd,x,y,w,h,sx,sy,sw,sh,s->gMain)){
+ if(gpuOn&&s&&s->gMain.Valid()&&rop==SRCCOPY&&GpuPresentFrame(hwnd,x,y,w,h,sx,sy,sw,sh,s->gMain,NativeShown())){
   result=dh;
  }else{
   if(gpuLostPending){bool fix=!Off(OFF_LOSSFIX);HandleGpuLoss(hwnd);if(fix){nesting++;s=nullptr;try{s=Get(b,{0,0,b->w,b->h},true);}catch(const std::bad_alloc&){}nesting--;}}
