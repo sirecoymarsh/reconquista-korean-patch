@@ -151,7 +151,8 @@ ITEMS.append({'name': 'netu404', 'card': {'box': [280, 250, 520, 330], 'style': 
 
 # ---- the title cards (catch01-03) and the bus (img107): Codex's 4x redraws already say 레콘키스타 / 임해 뉴타운
 # (deliverables/redraw-4k-20261025 translation-map); their own 1x pictures (no HD pack, or the 「원래 화면」 choice) did not
-LOGO = 'Codex brand-logo-ko-v4 (12-11): レコンキスタ → 레콩키스타 (the 4x art is the runtime hires-jxl; logo_v4\\build_v4.py)'
+LOGO = ('Codex brand-logo-ko-v5 opt1-brush (12-14, the user: 「붓결형으로」): レコンキスタ → 레콩키스타, 붓결형 받침 '
+        '(the 4x art is the runtime hires-jxl; logo_v5\\recomposite_v5.py, build_v5.py)')
 for n in ('catch01', 'catch02', 'catch03'):
     ITEMS.append({'name': n, 'from4k': {'boxes': [(440, 330, 800, 600)], 'threshold': 40, 'hull': True, 'grow': 4, 'soft': 5},
                   'view': [430, 330, 800, 600],

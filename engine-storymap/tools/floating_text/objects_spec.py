@@ -313,10 +313,10 @@ THINGS = {
         'probe': '되찾', 'height_ratio': 1.0,
         'lines': [{'text': '되찾아라.', 'from': (437, 70), 'to': (355, 415), 'half': 16, 'vertical': True, 'size': 22,
                    'centers': [(437, 85), (412, 178), (388, 268), (366, 362), (357, 408)]},
-                  {'stamp': str(Path(r'P:\AI\Codex\projects\migrated-from-c\onedrive-chatgpt\레콘퀴스타\ui-opening-ending\candidates\brand-logo-ko-v4\master\reconquista-ko.png')),
+                  {'stamp': str(Path(r'P:\AI\Codex\projects\migrated-from-c\onedrive-chatgpt\레콘퀴스타\ui-opening-ending\candidates\brand-logo-ko-v5\master\reconquista-ko-opt1-brush.png')),
                    'from': (412, 372), 'to': (478, 118), 'half': 95, 'pad': 0, 'room': 1.0, 'exclude_lines': [0]}],
         'view': [330, 40, 540, 430],
-        'source': '取リ戻セ。 = 되찾아라. ; レコンキスタ logo → brand-logo-ko-v4 master 레콩키스타 (12-11; as the title cards)',
+        'source': '取リ戻セ。 = 되찾아라. ; レコンキスタ logo → brand-logo-ko-v5 opt1-brush master 레콩키스타 (12-14; as the title cards)',
     },
     # the slurping sound effect (zuzuzu): outlined manga letters, white with a dark red edge
     'zuzuzu': {
