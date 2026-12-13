@@ -54,9 +54,9 @@ static const int SIGN_X=637,SIGN_Y=440,SIGN_W=106,SIGN_H=16;
 // 12-10: freeall (the engine's free-every-unkept-picture at a script restart — a 흐름 jump — is not followed by the
 // bookkeeping Free does, and Join no longer checks its picture is still in the engine's list).
 enum {OFF_CRC=1,OFF_POOL=2,OFF_TRASH=4,OFF_BLANK=8,OFF_REUSE=16,OFF_PAR=32,OFF_ASYNC=64,OFF_DEFER=128,OFF_ALT=256,OFF_AHEAD=512,OFF_COVER=1024,OFF_SPARSE=2048,OFF_GPU=4096,
-      OFF_VIEWHOLD=1u<<13,OFF_LOSSFIX=1u<<14,OFF_CARDLINES=1u<<15,OFF_CANCELFREE=1u<<16,OFF_PLATE4K=1u<<17,OFF_RECYCLEFLUSH=1u<<18,OFF_REDRAWLOST=1u<<19,OFF_ICONCOLOR=1u<<20,OFF_STAGE2UI=1u<<21,OFF_BACKLOGNAME=1u<<22,OFF_BACKLOGEXACT=1u<<23,OFF_NATIVE=1u<<24,OFF_FREEALL=1u<<25};
+      OFF_VIEWHOLD=1u<<13,OFF_LOSSFIX=1u<<14,OFF_CARDLINES=1u<<15,OFF_CANCELFREE=1u<<16,OFF_PLATE4K=1u<<17,OFF_RECYCLEFLUSH=1u<<18,OFF_REDRAWLOST=1u<<19,OFF_ICONCOLOR=1u<<20,OFF_STAGE2UI=1u<<21,OFF_BACKLOGNAME=1u<<22,OFF_BACKLOGEXACT=1u<<23,OFF_NATIVE=1u<<24,OFF_FREEALL=1u<<25,OFF_SEEDJUMP=1u<<26};
 static bool Off(unsigned f){static const unsigned mask=[]{wchar_t v[256]{};unsigned m=0;if(GetEnvironmentVariableW(L"RECON_OFF",v,256)){const wchar_t*names[]={L"crc",L"pool",L"trash",L"blank",L"reuse",L"par",L"async",L"defer",L"alt",L"ahead",L"cover",L"sparse",L"gpu",
-   L"viewhold",L"lossfix",L"cardlines",L"cancelfree",L"plate4k",L"recycleflush",L"redrawlost",L"iconcolor",L"stage2ui",L"backlogname",L"backlogexact",L"native",L"freeall"};
+   L"viewhold",L"lossfix",L"cardlines",L"cancelfree",L"plate4k",L"recycleflush",L"redrawlost",L"iconcolor",L"stage2ui",L"backlogname",L"backlogexact",L"native",L"freeall",L"seedjump"};
   for(unsigned i=0;i<std::size(names);i++)if(wcsstr(v,names[i]))m|=1u<<i;}return m;}();return (mask&f)!=0;}
 static FILE* logFile=nullptr;static LARGE_INTEGER freq{};
 static bool perf=false,probe=false,hitch=false;
@@ -838,11 +838,12 @@ static Variable* ReviewVar(uint32_t hash){if(!reviewEnabled)return nullptr;for(u
 static Variable reviewChronicle{0x8763b40au,0,0,-1};
 static Variable* ReviewChronicle(uint32_t hash){if(hash!=reviewChronicle.hash)return nullptr;reviewChronicle.value=reviewEnabled?~3:-1;return &reviewChronicle;}
 static Variable* FCVar(uint32_t,const Variable*);
+static void SeedFlowRead();   // seedjump.inc: 씨앗을 불러온 뒤 본문이 저장된 자리에서 다시 돌 때 기록 버퍼를 되돌린다(13.2)
 static bool FCReplaying();   // flow.inc: a story flow replay is on
 static bool FCLoadingActive();
 using VarFn=Variable*(__cdecl*)(Variable*,short*);using VarHashFn=Variable*(__cdecl*)(uint32_t);static VarFn oldVarFind,oldVarWrite;static VarHashFn oldVarHash;
 static void ChoiceAtWait(Variable*v);         // a choice waiting for the pause loop (below)
-static Variable* __cdecl VarFind(Variable*v,short*index){if(v&&v->scope==0){if(auto p=FCVar(v->hash,nullptr))return p;if(v->hash==flowFast.hash)return &flowFast;if(v->hash==flowMark.hash)return &flowMark;if(v->hash==configVisibleVar.hash)return &configVisibleVar;if(auto p=ReviewVar(v->hash))return p;if(auto p=ReviewChronicle(v->hash))return p;}Variable*p=oldVarFind(v,index);ChoiceAtWait(p);return p;}
+static Variable* __cdecl VarFind(Variable*v,short*index){if(v&&v->scope==0){if(auto p=FCVar(v->hash,nullptr))return p;if(v->hash==flowFast.hash){SeedFlowRead();return &flowFast;}if(v->hash==flowMark.hash)return &flowMark;if(v->hash==configVisibleVar.hash)return &configVisibleVar;if(auto p=ReviewVar(v->hash))return p;if(auto p=ReviewChronicle(v->hash))return p;}Variable*p=oldVarFind(v,index);ChoiceAtWait(p);return p;}
 static bool MapTabPressed(const Variable*v);   // the text box's 「지도」 button (below)
 static void ReplayNoSave(Variable*v);         // a save or load chosen in a replay (below)
 static Variable* __cdecl VarWrite(Variable*v,short*index){if(MapTabPressed(v))return oldVarWrite(v,index);ReplayNoSave(v);if(v&&v->scope==0){if(auto p=FCVar(v->hash,v))return p;if(v->hash==flowFast.hash){int st=v->value;if(FCLoadingActive()&&st==2&&fcStartStage<2)st=fcStartStage;int prev=flowWarmStage;flowFast.value=st;flowWarmStage=st;if(prev==2&&st!=2){fcStoryEntered=false;FastStubFinish();}return &flowFast;}if(v->hash==flowMark.hash){flowMark.value=v->value;flowArriveTick=GetTickCount64();if(v->value>0){GameTitle(L"레콩키스타 · 검수용 재생 (F11: 이야기 흐름)");if(forceStartupFullscreen){forceStartupFullscreen=false;PostMessageW(Game(),WM_KEYDOWN,VK_F4,0);}}if(logFile){fprintf(logFile,"flow_arrived=%d fast=%d\n",v->value,flowFast.value);fflush(logFile);}return &flowMark;}if(v->hash==configVisibleVar.hash){configVisibleVar.value=v->value;PostMessageW(Game(),WM_APP+81,0,0);return &configVisibleVar;}if(auto p=ReviewVar(v->hash))return p;}return oldVarWrite(v,index);}
@@ -985,6 +986,7 @@ static int __cdecl Layout(HWND h,UINT msg,WPARAM wp,LPARAM lp){
   if(msg==WM_APP+81){SyncReviewButton();SyncQualityButton();SyncConfigButtons();return 1;}
   if(msg==WM_APP+82){BacklogJump();return 1;}   // backlog.inc: from the 기록
   if(perf&&msg==WM_APP+80){PerfCommand(h,wp);return 1;}
+  if(perf&&msg==WM_APP+87){SeedTestJump(int(wp));return 1;}   // tests (seedjump.inc): a main jump to order wp without the map
   if(perf&&msg==WM_APP+84){DumpVar(uint32_t(wp));return 1;}   // tests: a VM variable and what it points at
   if(perf&&msg==WM_APP+85){DumpElem(uint32_t(wp),int(HIWORD(lp)),int(LOWORD(lp)));return 1;}   // tests: one element of a VM array
   if(perf&&msg==WM_APP+83){bool ok=ChronicleMoveTo(int(wp),int(lp));if(logFile){int x=0,y=0,mx=0,my=0;ChroniclePosition(&x,&y,&mx,&my);fprintf(logFile,"chronicle_moved ok=%d at=%d,%d max=%d,%d\n",ok,x,y,mx,my);fflush(logFile);}return 1;}   // tests: put the chronicle at x,y
@@ -1181,7 +1183,7 @@ static void DumpElem(uint32_t h,int r,int c){if(!logFile||!oldVarHash)return;Var
  if(v->type==5){const void*s=(const void*)(uintptr_t)unsigned(p[5+i]);DumpMem("str",s,96);if(Readable(s,16)){for(int k=0;k<4;k++){const void*q=((const void*const*)s)[k];char t[16];sprintf_s(t,"str.ptr%d",k);DumpMem(t,q,64);}}}
  fflush(logFile);}
 static void PerfCommand(HWND hwnd,WPARAM op){
- if(op>=200&&op<220){SeedProbeOp(int(op));return;}   // 1.4 1단계 탐침(seed_probe.inc)
+ if(op>=200&&op<220){SeedOp(int(op));return;}   // 1.4 seedjump.inc: 200 같음 시험 저장, 201/202 씨앗 켬/끔, 203 상태
  if(op==7){ShadowLineAudit();return;}
  if(op==8||op==9){testNoStage2=op==8;if(logFile){fprintf(logFile,"test_nostage2 %d\n",int(testNoStage2));fflush(logFile);}return;}   // review tests: the slow way on/off
  if(op==6){ProbeVariantMask();return;}

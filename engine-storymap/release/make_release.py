@@ -102,7 +102,7 @@ def main():
 
     # 본 패치에 들어갈 새 파일: 게임 폴더 안 이름 -> 원본 경로
     files = {'ReconquistaHD.dll': Path(a.dll), 'storymap.bin': src / 'storymap.bin'}
-    for d in ('font', 'storymap', 'chronicle-new'):
+    for d in ('font', 'storymap', 'chronicle-new', 'storymap-seeds'):          # storymap-seeds: 1.4 seedjump 씨앗 묶음(없으면 건너뜀)
         for p in sorted((src / d).rglob('*')):
             if p.is_file():
                 files[str(p.relative_to(src))] = p
@@ -286,7 +286,7 @@ if exist "%BK%\\applied.left" move /y "%BK%\\applied.left" "%BK%\\applied.txt" >
 
 echo [2/2] 패치가 더한 파일을 지우는 중...
 for %%F in (ReconquistaHD.dll storymap.bin hires-sprites.txt prefetch.bin hires-runtime.log storymap-read.bin storymap-read.tmp storymap-defer.off storymap-se-mute.flag review-unlock.enabled chronicle-look.ini cg-quality.ini cg-quality.ini.new) do if exist "%%F" del /q "%%F"
-for %%D in (storymap chronicle-new hires hires-jxl hires-patch licenses) do if exist "%%D" rd /s /q "%%D"
+for %%D in (storymap storymap-seeds chronicle-new hires hires-jxl hires-patch licenses) do if exist "%%D" rd /s /q "%%D"
 for %%F in (ReconquistaKR.otf ReconquistaKRLarge.otf ReconquistaKRSerif.otf ReconquistaKRSerifLarge.otf LICENSE.txt) do if exist "font\\%%F" del /q "font\\%%F"
 rd "font" 2>nul
 for /d %%D in (savedata-review-*) do rd /s /q "%%D"
