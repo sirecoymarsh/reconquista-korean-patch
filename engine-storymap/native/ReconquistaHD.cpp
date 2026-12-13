@@ -1181,6 +1181,7 @@ static void DumpElem(uint32_t h,int r,int c){if(!logFile||!oldVarHash)return;Var
  if(v->type==5){const void*s=(const void*)(uintptr_t)unsigned(p[5+i]);DumpMem("str",s,96);if(Readable(s,16)){for(int k=0;k<4;k++){const void*q=((const void*const*)s)[k];char t[16];sprintf_s(t,"str.ptr%d",k);DumpMem(t,q,64);}}}
  fflush(logFile);}
 static void PerfCommand(HWND hwnd,WPARAM op){
+ if(op>=200&&op<220){SeedProbeOp(int(op));return;}   // 1.4 1단계 탐침(seed_probe.inc)
  if(op==7){ShadowLineAudit();return;}
  if(op==8||op==9){testNoStage2=op==8;if(logFile){fprintf(logFile,"test_nostage2 %d\n",int(testNoStage2));fflush(logFile);}return;}   // review tests: the slow way on/off
  if(op==6){ProbeVariantMask();return;}

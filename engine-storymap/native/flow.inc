@@ -94,10 +94,12 @@ static bool FCLoad(){if(!fcNodes.empty())return true;if(fcLoadTried)return false
  for(int i=0;i<int(fcNodes.size());i++){auto&n=fcNodes[i];if(n.kind!=2||n.owner<0)continue;auto&v=fcOptions[n.owner];if(std::none_of(v.begin(),v.end(),[&](int j){return fcNodes[j].value==n.value;}))v.push_back(i);}
  FCReadLoad();FCLog("catalogue_loaded");return true;}
 
+#include "seed_probe.inc"
 static Variable* FCVar(uint32_t hash,const Variable*write=nullptr){for(auto&v:fcVars)if(v.hash==hash){if(write){int id=write->value;if(hash==FV_BRANCH){auto it=fcRoute.find(id);fcVars[7].value=it!=fcRoute.end();v.value=(it!=fcRoute.end()&&id>=0&&id<int(fcCode.size())&&it->second!=fcCode[id].fall)?1:0;}
  else if(hash==FV_SELECTION){auto it=fcValues.find(id);v.value=it==fcValues.end()?0:it->second;}
  else if(hash==FV_HERE){v.value=id;fcStoryTick=GetTickCount64();
   if(flowFast.value){*(int*)0x494894=1;if(flowWarmStage==2)fcStoryEntered=true;}
+  SeedProbeHere(id);   // 1.4 탐침(시험 전용, RECON_SEEDPROBE 없으면 아무것도 안 함)
   if(!flowFast.value&&fcReplay&&fcReplayStage>=2&&FCReplayLeft(id)){if(fcReplayStage==2)FCReplayReturn("chapter_end",FC_IN_VM);return &v;}
   if(!flowFast.value){if(fcNodes.empty())FCLoad();FCMark(id);}
   if(flowFast.value&&fcVisual>=0&&id==fcVisual){flowFast.value=flowWarmStage=1;fcStoryEntered=false;FastStubFinish();}
@@ -105,7 +107,7 @@ static Variable* FCVar(uint32_t hash,const Variable*write=nullptr){for(auto&v:fc
    *(int*)0x494894=*(int*)0x494898=*(int*)0x4948a0=0;
    if(fcReplay){fcReplayStage=2;fcReplayPlayTick=GetTickCount64();if(!fcTitleBefore[0])GetWindowTextW(Game(),fcTitleBefore,256);GameTitle(L"레콩키스타 · 다시보기 중 · Esc 끝내기 · F11 이야기 흐름");}
    else if(fcProtected)GameTitle(L"레콩키스타 · 검수 중 (저장 보호) · F11 이야기 흐름");
-   char buf[160];sprintf_s(buf,"arrived order=%d gid=%d protected=%d replay=%d",flowMark.value,id,fcProtected,int(fcReplay));FCLog(buf);}}
+   char buf[160];sprintf_s(buf,"arrived order=%d gid=%d protected=%d replay=%d",flowMark.value,id,fcProtected,int(fcReplay));FCLog(buf);SeedProbeArrived(id);}}
  else v.value=write->value;}return &v;}return nullptr;}
 
 // ------------------------------------------------------------------------------------------------ review save isolation (v17)
@@ -127,6 +129,7 @@ static bool FCPrepare(int node,bool replay=false,bool isolate=true){if(node<0||n
  size_t startIdx=0;
  if(replay&&int(fcCode.size())==FC_STYLE_CODE){int ch=fcNodes[node].chapter,first=ch>=0&&ch<int(std::size(FC_CHAPTER_FIRST))?FC_CHAPTER_FIRST[ch]:-1;
   auto itFirst=std::find(path.begin(),path.end(),first);if(itFirst!=path.end())startIdx=size_t(itFirst-path.begin());}
+ SeedProbePrepare(replay,path,startIdx);
  fcVisual=-1;for(size_t i=startIdx;i+1<path.size();i++)if(fcCode[path[i]].visual)fcVisual=path[i];
  fcStartStage=(fcVisual>=0&&!testNoStage2)?2:1;fcTarget=fcNodes[node].gid;   // testNoStage2: review tests only (ReconquistaHD.cpp)
  fcVars[9].value=0;if(replay&&int(fcCode.size())==FC_STYLE_CODE){size_t at=startIdx;static std::unordered_map<int,int> styleAt;
@@ -140,10 +143,12 @@ static int __cdecl FCLoop(){
  if(fcConvert){*(int*)0x494888=fcConvert;fcConvert=0;}
  if(fcReopen==2){fcReopen=3;fcReopenArm=GetTickCount64();SetTimer(fcWindow,FC_REOPEN_TIMER,50,nullptr);}
  if(fcReplay&&fcReplayStage==2&&titleShownTick>fcReplayPlayTick)FCReplayReturn("title_shown",FC_IN_STEP);
+ SeedProbeResume();
  int result=fcOldLoop();
  if(fcConvert&&result==5){result=fcConvert;fcConvert=0;*(int*)0x494888=result;}
  if(fcReopen==1&&(result==2||result==5))fcReopen=2;
  if(fcTitleQueued&&result==5){fcTitleQueued=false;strcpy_s((char*)0x513430,260,"start");fcVars[0].value=0;flowFast.value=flowWarmStage=0;fcStoryEntered=false;FastStubFinish();configVisibleVar.value=0;FCLog("replay_to_title");return 5;}
+ if(fcQueued&&fcPending>=0&&result==5&&SeedProbeSchedule()){fcQueued=false;fcStoryEntered=false;flowMark.value=0;configVisibleVar.value=0;return 2;}
  if(fcQueued&&fcPending>=0&&result==5){fcQueued=false;strcpy_s((char*)0x513430,260,"start");flowFast.value=flowWarmStage=fcStartStage;fcStoryEntered=false;flowMark.value=0;configVisibleVar.value=0;char b[120];sprintf_s(b,"scheduler_restart order=%d result=%d chapter=%d style=%d stage=%d",fcPending+1,result,fcVars[8].value-1,fcVars[9].value,fcStartStage);FCLog(b);return 5;}return result;}
 static bool FCInputMessage(UINT m){return (m>=WM_KEYFIRST&&m<=WM_KEYLAST)||(m>=WM_MOUSEFIRST&&m<=WM_MOUSELAST)||m==WM_INPUT||m==WM_COMMAND||m==WM_TIMER;}
 
