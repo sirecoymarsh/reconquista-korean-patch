@@ -54,10 +54,10 @@ static const int SIGN_X=637,SIGN_Y=440,SIGN_W=106,SIGN_H=16;
 // 12-10: freeall (the engine's free-every-unkept-picture at a script restart — a 흐름 jump — is not followed by the
 // bookkeeping Free does, and Join no longer checks its picture is still in the engine's list).
 enum {OFF_CRC=1,OFF_POOL=2,OFF_TRASH=4,OFF_BLANK=8,OFF_REUSE=16,OFF_PAR=32,OFF_ASYNC=64,OFF_DEFER=128,OFF_ALT=256,OFF_AHEAD=512,OFF_COVER=1024,OFF_SPARSE=2048,OFF_GPU=4096,
-      OFF_VIEWHOLD=1u<<13,OFF_LOSSFIX=1u<<14,OFF_CARDLINES=1u<<15,OFF_CANCELFREE=1u<<16,OFF_PLATE4K=1u<<17,OFF_RECYCLEFLUSH=1u<<18,OFF_REDRAWLOST=1u<<19,OFF_ICONCOLOR=1u<<20,OFF_STAGE2UI=1u<<21,OFF_BACKLOGNAME=1u<<22,OFF_BACKLOGEXACT=1u<<23,OFF_NATIVE=1u<<24,OFF_FREEALL=1u<<25,OFF_SEEDJUMP=1u<<26};
-static bool Off(unsigned f){static const unsigned mask=[]{wchar_t v[256]{};unsigned m=0;if(GetEnvironmentVariableW(L"RECON_OFF",v,256)){const wchar_t*names[]={L"crc",L"pool",L"trash",L"blank",L"reuse",L"par",L"async",L"defer",L"alt",L"ahead",L"cover",L"sparse",L"gpu",
-   L"viewhold",L"lossfix",L"cardlines",L"cancelfree",L"plate4k",L"recycleflush",L"redrawlost",L"iconcolor",L"stage2ui",L"backlogname",L"backlogexact",L"native",L"freeall",L"seedjump"};
-  for(unsigned i=0;i<std::size(names);i++)if(wcsstr(v,names[i]))m|=1u<<i;}return m;}();return (mask&f)!=0;}
+      OFF_VIEWHOLD=1u<<13,OFF_LOSSFIX=1u<<14,OFF_CARDLINES=1u<<15,OFF_CANCELFREE=1u<<16,OFF_PLATE4K=1u<<17,OFF_RECYCLEFLUSH=1u<<18,OFF_REDRAWLOST=1u<<19,OFF_ICONCOLOR=1u<<20,OFF_STAGE2UI=1u<<21,OFF_BACKLOGNAME=1u<<22,OFF_BACKLOGEXACT=1u<<23,OFF_NATIVE=1u<<24,OFF_FREEALL=1u<<25,OFF_SEEDJUMP=1u<<26,OFF_D2DBACKLOG=1u<<27,OFF_DWRITETEXT=1u<<28,OFF_MFMOVIE=1u<<29,OFF_LOADFIX=1u<<30};
+static bool Off(unsigned f){static const unsigned mask=[]{wchar_t v[1024]{};unsigned m=0;DWORD n=GetEnvironmentVariableW(L"RECON_OFF",v,1024);if(n>0&&n<1024){const wchar_t*names[]={L"crc",L"pool",L"trash",L"blank",L"reuse",L"par",L"async",L"defer",L"alt",L"ahead",L"cover",L"sparse",L"gpu",
+   L"viewhold",L"lossfix",L"cardlines",L"cancelfree",L"plate4k",L"recycleflush",L"redrawlost",L"iconcolor",L"stage2ui",L"backlogname",L"backlogexact",L"native",L"freeall",L"seedjump",L"d2dbacklog",L"dwritetext",L"mfmovie",L"loadfix"};
+  wchar_t*ctx=nullptr;for(wchar_t*t=wcstok_s(v,L", ;\t",&ctx);t;t=wcstok_s(nullptr,L", ;\t",&ctx))for(unsigned i=0;i<std::size(names);i++)if(!wcscmp(t,names[i]))m|=1u<<i;}return m;}();return (mask&f)!=0;}   // 1.4(14.8): 낱말 단위(쉼표·빈칸·세미콜론) — 예전 wcsstr 는 sparse 가 par 까지 껐다
 static FILE* logFile=nullptr;static LARGE_INTEGER freq{};
 static bool perf=false,probe=false,hitch=false;
 static double pNearest=0,pDecode=0,pCompose=0;
@@ -116,6 +116,7 @@ struct BlitStat {char kind;int w,h;double ms;};static std::vector<BlitStat> blit
 struct BlitTiming {char kind;int w,h;LONGLONG start;BlitTiming(char k,int ww,int hh):kind(k),w(ww),h(hh),start(Now()){}~BlitTiming(){if(perf){double ms=Ms(start);pCompose+=ms;blitStats.push_back({kind,w,h,ms});}}};
 static void PerfCommand(HWND,WPARAM);static void DumpVar(uint32_t);static void DumpElem(uint32_t,int,int);
 #include "crashlog.inc"
+#include "loadfix.inc"
 static void Init(){if(initialized)return;initialized=true;CrashlogInstall();perf=GetEnvironmentVariableW(L"RECON_PERF",nullptr,0)>0;hitch=GetEnvironmentVariableW(L"RECON_HITCH",nullptr,0)>0;traceRecord=hitch&&GetEnvironmentVariableW(L"RECON_HITCH_TRACE",nullptr,0)>0;wchar_t probeValue[8];parity=perf&&!(GetEnvironmentVariableW(L"RECON_PERF",probeValue,8)>0&&probeValue[0]==L'2');probe=GetEnvironmentVariableW(L"RECON_HD_PROBE",probeValue,8)>0;probeNative=probe&&probeValue[0]==L'2';reviewProbe=probe&&GetEnvironmentVariableW(L"RECON_REVIEW_PROBE",probeValue,8)>0;inputProbe=probe&&GetEnvironmentVariableW(L"RECON_INPUT_PROBE",probeValue,8)>0;configProbe=probe&&GetEnvironmentVariableW(L"RECON_CONFIG_PROBE",probeValue,8)>0;forceStartupFullscreen=GetEnvironmentVariableW(L"RECON_HD_START_FULLSCREEN",probeValue,8)>0; GetModuleFileNameW(GetModuleHandleW(L"ReconquistaHD.dll"),root,MAX_PATH);wchar_t* p=wcsrchr(root,L'\\');if(p)*p=0;
  wchar_t path[MAX_PATH];swprintf_s(path,L"%s\\hires-runtime.log",root);logFile=_wfsopen(path,L"w",_SH_DENYNO); QueryPerformanceFrequency(&freq);
  CoInitializeEx(nullptr,COINIT_MULTITHREADED);CoCreateInstance(CLSID_WICImagingFactory,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&wic));
@@ -123,7 +124,7 @@ static void Init(){if(initialized)return;initialized=true;CrashlogInstall();perf
  swprintf_s(path,L"%s\\cg-quality.ini",root);cg4k=GetPrivateProfileIntW(L"graphics",L"cg_4k",1,path)!=0;cgDesired=cg4k;cgNative=GetPrivateProfileIntW(L"graphics",L"cg_native",0,path)!=0;
  for(auto dir:{L"hires-jxl",L"hires"}){swprintf_s(path,L"%s\\%s\\*",root,dir);WIN32_FIND_DATAW fd{};HANDLE h=FindFirstFileW(path,&fd);if(h==INVALID_HANDLE_VALUE)continue;do{if(!(fd.dwFileAttributes&FILE_ATTRIBUTE_DIRECTORY)){hdPack=true;break;}}while(FindNextFileW(h,&fd));FindClose(h);if(hdPack)break;}
  GpuInit();DeferInit();PrefetchStartupUI();
- if(logFile){fprintf(logFile,"Reconquista HD v1-turbo logical=800x600 backing=3200x2400 dpi_aware=%d gpu=%d\n",IsProcessDPIAware(),int(gpuOn));fflush(logFile);}}
+ if(logFile){fprintf(logFile,"Reconquista HD v1-turbo logical=800x600 backing=3200x2400 dpi_aware=%d gpu=%d\n",IsProcessDPIAware(),int(gpuOn));fflush(logFile);}LoadfixLog();}
 static Box Clip(Bitmap* b,Box r){int ex=std::min(b->w,r.x+std::max(0,r.w)),ey=std::min(b->h,r.y+std::max(0,r.h));r.x=std::max(0,r.x);r.y=std::max(0,r.y);r.w=std::max(0,ex-r.x);r.h=std::max(0,ey-r.y);return r;}
 static bool Valid(Bitmap* b){return b&&b->pixels&&b->w>0&&b->h>0&&b->w<=8192&&b->h<=8192&&b->pitch>0&&uint64_t(b->w)*b->h<16000000;}
 // 12-10: every picture the engine holds is on its list (head 0x56a6ac, linked by next; both of its frees unlink first).
@@ -1183,6 +1184,7 @@ static void DumpElem(uint32_t h,int r,int c){if(!logFile||!oldVarHash)return;Var
  if(v->type==5){const void*s=(const void*)(uintptr_t)unsigned(p[5+i]);DumpMem("str",s,96);if(Readable(s,16)){for(int k=0;k<4;k++){const void*q=((const void*const*)s)[k];char t[16];sprintf_s(t,"str.ptr%d",k);DumpMem(t,q,64);}}}
  fflush(logFile);}
 static void PerfCommand(HWND hwnd,WPARAM op){
+ if(op==213){LoadfixTest();return;}   // 1.4 loadfix.inc: 2 GB 위 묶음으로 0x41d580
  if(op>=200&&op<220){SeedOp(int(op));return;}   // 1.4 seedjump.inc: 200 같음 시험 저장, 201/202 씨앗 켬/끔, 203 상태
  if(op==7){ShadowLineAudit();return;}
  if(op==8||op==9){testNoStage2=op==8;if(logFile){fprintf(logFile,"test_nostage2 %d\n",int(testNoStage2));fflush(logFile);}return;}   // review tests: the slow way on/off
@@ -1214,7 +1216,7 @@ static bool Install(){
  *(void**)0x47406c=(void*)Present;*(void**)0x474374=(void*)ToClient;*(void**)0x47425c=(void*)ToScreen;*(void**)0x474270=(void*)ClipToGame;*(void**)0x474260=(void*)Invalidate;*(void**)0x4742d0=(void*)WindowShow;
  if(GetEnvironmentVariableW(L"RECON_HITCH",nullptr,0)>0){*(void**)0x4740b0=(void*)HitchSleep;*(void**)0x4740e8=(void*)HitchRead;}   // hitch.inc: the game thread's sleeps and file reads
  for(unsigned i=0;i<pageCount;i++){DWORD ignored;VirtualProtect((void*)pages[i],4096,protections[i],&ignored);}return true;}
-BOOL WINAPI DllMain(HINSTANCE, DWORD reason,LPVOID reserved){if(reason==DLL_PROCESS_ATTACH){if(!Install())return FALSE;}
+BOOL WINAPI DllMain(HINSTANCE, DWORD reason,LPVOID reserved){if(reason==DLL_PROCESS_ATTACH){if(!Install())return FALSE;LoadfixApply();}
  if(reason==DLL_PROCESS_DETACH&&reserved){cproto::Abandon();FCAbandon();}   // the game is closing: COM objects are kept, not released under the loader lock
  return TRUE;}
 

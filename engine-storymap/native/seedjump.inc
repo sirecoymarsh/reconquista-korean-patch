@@ -287,7 +287,8 @@ static void SeedHere(int id){
  if(sjArrivePending){sjArrivePending=false;sjPendingStage=0;char b[80];sprintf_s(b,"seed_arrive_fallback here=%d",id);FCLog(b);FCArrive(sjGid);}
  FfHere(id);SgHere(id);}
 // ---- 도착 처리 끝(FCArrive): 시간 쪼개기, 시험 때 소리 여섯 채널
-static void SeedArrived(int id){char b[700];double total=sjT0?Ms(sjT0):-1.0;
+static LONGLONG sjArrT=0;   // 마지막 도착 시각(op 200 의 since_arrive_ms — 14.3 도착 직후 저장 확인)
+static void SeedArrived(int id){char b[700];double total=sjT0?Ms(sjT0):-1.0;sjArrT=Now();
  if(sjPhase==2){sprintf_s(b,"seed_split order=%d seed_gid=%d total_ms=%.0f to_load_ms=%.0f load_ms=%.1f ff_ms=%.0f stub_ms=%.1f heres=%d",flowMark.value,sjGid,total,sjTSched?1000.0*(sjTSched-sjT0)/freq.QuadPart:-1.0,sjLoadMs,1000.0*(Now()-sjTResume)/freq.QuadPart,sjStubMs,ffHeres);FCLog(b);}
  else if(!fcReplay){sprintf_s(b,"jump_split order=%d total_ms=%.0f to_restart_ms=%.0f stub_ms=%.1f heres=%d first_here_ms=%.0f",flowMark.value,total,sjTSched?1000.0*(sjTSched-sjT0)/freq.QuadPart:-1.0,sjStubMs,ffHeres,ffFirst);FCLog(b);}
  if(perf){int k=sprintf_s(b,"ff_profile order=%d top=",flowMark.value);for(int i=0;i<5&&ffFrom[i]>=0;i++)k+=sprintf_s(b+k,sizeof b-k,"%s%d>%d:%.0f",i?",":"",ffFrom[i],ffTo[i],ffMs[i]);FCLog(b);
@@ -302,7 +303,7 @@ static void SeedEqSave(){char dir[MAX_PATH];if(GetEnvironmentVariableA("RECON_EQ
  char p[MAX_PATH+40];sprintf_s(p,"%s\\eq_%d.sav",dir,flowMark.value);DeleteFileA(p);((void(__cdecl*)(const char*))0x41e9b0)(p);   // 처리기를 다시 부르지 않는다(13.4)
  WIN32_FILE_ATTRIBUTE_DATA fa{};bool ok=GetFileAttributesExA(p,GetFileExInfoStandard,&fa)!=0;char b[200];
  long calc=0xa3e0L+long(*(int*)0x4fd858+1)*0xa8+16L*(*(int*)0x4fd864+*(int*)0x4fd868+*(int*)0x4fd86c)+*(int*)0x4fd870;   // 머리가 말하는 파일 크기(묶음 크기 +0xa8 = 0x4fd870)
- sprintf_s(b,"seed_eq_saved order=%d ok=%d bytes=%lu calc=%ld d0=%d dc=%d e0=%d hist=%08x w=%d",flowMark.value,int(ok),ok?fa.nFileSizeLow:0ul,calc,*(int*)0x5123d0,*(int*)0x5123dc,*(int*)0x5123e0,SjHistHash(),SjWCount());FCLog(b);}
+ sprintf_s(b,"seed_eq_saved order=%d ok=%d bytes=%lu calc=%ld d0=%d dc=%d e0=%d hist=%08x w=%d depth=%d since_arrive_ms=%.0f",flowMark.value,int(ok),ok?fa.nFileSizeLow:0ul,calc,*(int*)0x5123d0,*(int*)0x5123dc,*(int*)0x5123e0,SjHistHash(),SjWCount(),*(int*)0x4fd858,sjArrT?Ms(sjArrT):-1.0);FCLog(b);}
 // 이미지 객체의 저장기 표시 칸 [+4] 세기(op 208)와 일부러 「배열 0·원소 -1」 만들기(op 209) — SjImgApply 표시 고르기의 시험(RECON_PERF 만)
 static void SjMarks(int op){char b[240];int z[3]={},m1[3]={},ot[3]={},hz=0;bool poisoned=false;char pt='-';int pi=-1;
  static const uintptr_t arrAt[3]={0x5123c4,0x5123c8,0x5123cc},cntAt[3]={0x4fd864,0x4fd868,0x4fd86c};
