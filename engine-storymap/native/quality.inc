@@ -6,8 +6,11 @@ static LRESULT CALLBACK QualityProc(HWND h,UINT m,WPARAM w,LPARAM l){if((m==WM_K
 // the same 1x pictures enlarged linearly at Present (at once: nothing to prepare); 4K = the 고화질 묶음 swapped in (as before).
 // Without the 묶음 the press after 네이티브 tells where to get 4K and comes back to 원본. Labels measured with the game's font
 // (native13\label_width.py): the longest, 「CG·메뉴: 네이티브 (4K 없음)」, is 152 px of the 153 the probe allows at 800x600.
+// 12-15 (사용자): the labels say what each does — 원본 / 실시간 업스케일링 (네이티브: CuNNy, 1.4) / 리마스터된 애셋 (4K).
+// The longest, 「CG·메뉴: 실시간 업스케일링」, is 150 px of the 153; no suffix fits after it, so without the 묶음 the labels
+// are the same and only the press after 실시간 업스케일링 says that the remastered pictures are not there.
 static int QualityMode(){return hdPack&&cgDesired?2:cgNative?1:0;}
-static const wchar_t* QualityLabel(){static const wchar_t*const pack[]={L"CG·메뉴: 원본",L"CG·메뉴: 네이티브",L"CG·메뉴: 4K"},*const none[]={L"CG·메뉴: 원본 (4K 없음)",L"CG·메뉴: 네이티브 (4K 없음)",L"CG·메뉴: 원본 (4K 없음)"};return !hdPack?none[QualityMode()]:cgApplyFailed?L"화질 전환 불가 · 재실행":pack[QualityMode()];}
+static const wchar_t* QualityLabel(){static const wchar_t*const pack[]={L"CG·메뉴: 원본",L"CG·메뉴: 실시간 업스케일링",L"CG·메뉴: 리마스터된 애셋"},*const none[]={L"CG·메뉴: 원본",L"CG·메뉴: 실시간 업스케일링",L"CG·메뉴: 원본"};return !hdPack?none[QualityMode()]:cgApplyFailed?L"화질 전환 불가 · 재실행":pack[QualityMode()];}
 static void QualityStatus(){if(qualityButton){SetWindowTextW(qualityButton,QualityLabel());InvalidateRect(qualityButton,nullptr,FALSE);}}
 static HFONT qualityLastFont=nullptr;
 static void SyncQualityButton(){if(!ReviewButtonWanted()){if(qualityButton&&(GetWindowLongW(qualityButton,GWL_STYLE)&WS_VISIBLE)){HWND parent=Game();if(parent&&GetFocus()==qualityButton)SetFocus(parent);ShowWindow(qualityButton,SW_HIDE);}return;}
@@ -31,5 +34,5 @@ static void ToggleQuality(){if(hdPack&&cgApplyFailed){if(!probe)MessageBoxW(Game
  if(want4k!=cgDesired){cgDesired=want4k;cgPending=cgDesired!=cg4k;cgRetries=0;cgRetryAt=0;}cgNative=native;
  SetWindowTextW(qualityButton,QualityLabel());InvalidateRect(qualityButton,nullptr,FALSE);if(HWND g=Game())InvalidateRect(g,nullptr,FALSE);
  if(logFile){fprintf(logFile,"cg_option quality=%s pending=%d native=%d\n",QualityMode()==2?"4k":QualityMode()==1?"native":"base",int(cgPending),int(NativeShown()));fflush(logFile);}
- if(tell&&!probe)MessageBoxW(Game(),L"4K 화질로 바꾸려면 고화질 묶음(4K 그림)을 설치해야 합니다.\n지금은 원래 그림을 키워서 보여 줍니다.",L"CG·메뉴 화질",MB_OK|MB_ICONINFORMATION);
+ if(tell&&!probe)MessageBoxW(Game(),L"리마스터된 애셋을 보려면 고화질 묶음(4K 그림)을 설치해야 합니다.\n지금은 원본으로 돌아갑니다.",L"CG·메뉴 화질",MB_OK|MB_ICONINFORMATION);
 }

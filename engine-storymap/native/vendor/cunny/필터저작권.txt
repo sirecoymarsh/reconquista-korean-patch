@@ -1,4 +1,4 @@
-네이티브 화질 필터(CuNNy NVL) — 출처와 조건
+「실시간 업스케일링」 화질 필터(CuNNy NVL) — 출처와 조건
 
 CuNNy NVL. 원저작자 funnyplanter 와 기여자들.
 https://github.com/funnyplanter/CuNNy/tree/906031bb00c15dd6a6bbbaa21c0eb0b724ca8437/magpie/normal
@@ -23,11 +23,11 @@ https://github.com/funnyplanter/CuNNy/tree/906031bb00c15dd6a6bbbaa21c0eb0b724ca8
 를 실행합니다. 결과는 <폴더>\native-filter\cunny-nvl.dat 입니다. 효과를 바꾸려면 게임을 끄고 그 파일 하나만
 게임 폴더의 native-filter 에 복사합니다. 게임을 하는 데는 빌드 도구가 필요 없습니다.
 셰이더 코드에는 게임 자료나 드라이버가 들어 있지 않습니다.
-효과 파일이 없거나 쓸 수 없으면 「네이티브」는 선형 확대(1.3 까지의 네이티브)로 보입니다.
+효과 파일이 없거나 쓸 수 없으면 「실시간 업스케일링」은 선형 확대(1.3 까지의 네이티브)로 보입니다.
 
 -----------------------------------------------------------------------------------------------------------
 
-Native picture filter (CuNNy NVL) — source and notices
+Real-time upscaling picture filter (CuNNy NVL) — source and notices
 
 CuNNy NVL. Upstream author funnyplanter and contributors.
 https://github.com/funnyplanter/CuNNy/tree/906031bb00c15dd6a6bbbaa21c0eb0b724ca8437/magpie/normal
@@ -49,4 +49,4 @@ To build, copy this folder to a writable place. With Python 3.10+ and the Window
     python build_filter.py --out <folder>
 The result is <folder>\native-filter\cunny-nvl.dat. To replace the effect, close the game and copy just
 that file to the game's native-filter folder. No build tools are needed to play the game. No game data or
-driver is included in the shader code. Without a usable effect file, 네이티브 shows the linear picture.
+driver is included in the shader code. Without a usable effect file, 실시간 업스케일링 shows the linear picture.

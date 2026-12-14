@@ -369,9 +369,10 @@ exit /b 1
 
 ■ 한국어판에서 더한 것
   - 고해상도: 4K 모니터까지 화면을 키우고 대사 글자를 4배로 또렷하게 그립니다.
-    설정 화면의 「CG·메뉴」 단추로 4K 그림과 원래 그림을 바꿉니다.
-    같은 단추의 「네이티브」는 원래 그림을 공개 업스케일러 CuNNy 로 4배 키워 보여 줍니다(native-filter 폴더의 효과 파일).
-    효과 파일이 없거나 그래픽 카드가 쓰지 못하면 선형으로 키운 그림(1.3 의 네이티브)입니다.
+    설정 화면의 「CG·메뉴」 단추로 CG·메뉴 그림을 고릅니다: 「원본」(원래 그림을 점 그대로 키움),
+    「실시간 업스케일링」(원래 그림을 공개 업스케일러 CuNNy 로 4배 키움, native-filter 폴더의 효과 파일),
+    「리마스터된 애셋」(고화질 묶음의 4K 그림).
+    효과 파일이 없거나 그래픽 카드가 쓰지 못하면 「실시간 업스케일링」은 선형으로 키운 그림(1.3 의 네이티브)입니다.
   - 이야기 흐름: M 키(또는 F11, 대화창의 「흐름(M)」 단추, 설정 화면의 「이야기 흐름」 단추).
     날짜·갈래별 장 지도, 대사 찾기, 읽은 곳 표시. 진행한 만큼 열립니다.
     「이 대사부터 다시보기」는 그 장을 회상처럼 보여 주고 그 장이 끝나면(또는 Esc) 원래 자리로
@@ -396,7 +397,7 @@ exit /b 1
 ■ 함께 넣은 공개 소프트웨어
   - Reconquista KR 글꼴(Source Han Sans · Source Han Serif 를 고친 것): SIL Open Font License 1.1 (font\\LICENSE.txt)
   - libjxl · brotli · highway · skcms: 각 라이선스(licenses 폴더)
-  - CuNNy NVL(funnyplanter 와 기여자들): GNU GPL 버전 3 이상. 「네이티브」 효과 native-filter\\cunny-nvl.dat 은
+  - CuNNy NVL(funnyplanter 와 기여자들): GNU GPL 버전 3 이상. 「실시간 업스케일링」 효과 native-filter\\cunny-nvl.dat 은
     DLL 과 따로인 바꿔 끼울 수 있는 파일이며, 고치지 않은 원본 셰이더·빌드 도구·사용 허가서 전문·고지를
     native-filter\\source 에 함께 넣었습니다(필터저작권.txt).
   - xdelta3: Apache License 2.0 (KoreanPatch\\tools)
