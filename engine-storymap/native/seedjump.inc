@@ -157,7 +157,9 @@ static bool SeedSchedule(){if(sjGid<0)return false;char p[64];sprintf_s(p,"story
 //  본문이 다시 돌 때: 뒤에 붙은 것은 모두 정수·실수일 때만 수를 불러온 직후로 줄인다. 바뀐 값은 sjDead 의 것만 되돌린다 —
 //  9db1da35 첫머리에서 먼저 쓰고 그 함수 안에서만 읽는(또는 아무도 읽지 않는) 변수라 옛 값이 다시 읽히는 일이 없다(죽은 값. scenario 24787a70 를
 //  대본 분석으로 확인, 다른 scenario 면 묶음이 거부된다). 나머지(엔진 손잡이 = 이 과정에서 새로 만든 객체, 산 상태)는 되돌리면 안 되므로 그대로 두고 적는다(kept=).
-static const uint32_t sjDead[]={0x715a73c0,0x9191a4ac,0x42e40acb,0x4469db23,0x39aed6bc};
+//  @92cec038(12-14 씨앗 전수 263 에서 찾음): yazlib.mjo 의 HOT_RESET 뒤 처리기 53287f36 이 비를 인자 하나로 다시 켜면 $rain_play@KOEKOE 첫머리가
+//  _fast(인자 없으면 0)를 베껴 쓴다. 대본 어디서도 읽지 않는다(쓰는 곳 하나뿐). 장면은 늘 ('ame',1) 로 켜므로 예전 방식은 1, 불러오기는 0 이 된다.
+static const uint32_t sjDead[]={0x715a73c0,0x9191a4ac,0x42e40acb,0x4469db23,0x39aed6bc,0x92cec038};
 static bool SjIsDead(uint32_t h){for(uint32_t d:sjDead)if(d==h)return true;return false;}
 struct SjTab {int n=-1;std::vector<uint32_t> e;};static SjTab sjTabA,sjTabT;static uintptr_t sjCtx=0;
 static void SjTabSnap(SjTab&t,const int*count,uintptr_t arr){t.n=count?*count:-1;t.e.clear();if(t.n<=0||t.n>65536||!arr)return;t.e.assign((const uint32_t*)arr,(const uint32_t*)arr+size_t(t.n)*4);}
