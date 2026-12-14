@@ -104,7 +104,7 @@ def main():
     files = {'ReconquistaHD.dll': Path(a.dll), 'storymap.bin': src / 'storymap.bin'}
     for d in ('font', 'storymap', 'chronicle-new', 'storymap-seeds'):          # storymap-seeds: 1.4 seedjump 씨앗 묶음(없으면 건너뜀)
         for p in sorted((src / d).rglob('*')):
-            if p.is_file():
+            if p.is_file() and not (d == 'storymap-seeds' and p.name == 'seeds-diag.tsv'):   # 생성기 진단 표는 묶지 않는다(s*.sav·짝 p*.sav·seeds.idx 만)
                 files[str(p.relative_to(src))] = p
     files['font\\LICENSE.txt'] = None
     lic = {'licenses\\libjxl-LICENSE.txt': JXL_SRC / 'LICENSE', 'licenses\\libjxl-PATENTS.txt': JXL_SRC / 'PATENTS',
