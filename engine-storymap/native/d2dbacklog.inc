@@ -21,7 +21,8 @@ static const int BL_CAP=3000,BL_REFILL=200;
 static const UINT BL_ANIM_TIMER=0x7e71,BL_TEST_TIMER=0x7e72;
 static std::vector<int> blRing;static int blHead=0,blCount=0,blLastPage=-1,blOrigin=0;   // blOrigin: 0 시작, 1 점프로 채움, 2 불러오기
 static bool BlOn(){return !Off(OFF_D2DBACKLOG);}
-static void BlLog(const char*fmt,...){if(!logFile)return;va_list a;va_start(a,fmt);fputs("bl_",logFile);vfprintf(logFile,fmt,a);va_end(a);fputc('\n',logFile);fflush(logFile);}
+// 한 줄을 버퍼에 다 만들어 한 번에 쓴다(CRT 는 호출 하나만 잠근다 — 나눠 쓰면 다른 스레드의 로그 줄이 끼어든다)
+static void BlLog(const char*fmt,...){if(!logFile)return;char b[4096]="bl_";va_list a;va_start(a,fmt);int n=vsnprintf(b+3,sizeof b-4,fmt,a);va_end(a);if(n<0)return;n=std::min(n+3,int(sizeof b)-2);b[n]='\n';b[n+1]=0;fputs(b,logFile);fflush(logFile);}
 static void BlPush(int n){if(blRing.empty())blRing.assign(BL_CAP,-1);if(blCount<BL_CAP){blRing[(blHead+blCount)%BL_CAP]=n;blCount++;}else{blRing[blHead]=n;blHead=(blHead+1)%BL_CAP;}}
 static int BlAt(int i){return blRing[(blHead+i)%BL_CAP];}   // 0 = 가장 오래된 것
 static void BlClear(int origin,const char*why){int had=blCount;blHead=blCount=0;blLastPage=-1;blOrigin=origin;BlLog("clear why=%s had=%d",why,had);}

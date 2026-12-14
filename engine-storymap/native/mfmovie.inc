@@ -19,7 +19,8 @@
 
 static bool MfOn(){static const bool on=!Off(OFF_MFMOVIE);return on;}
 static bool MovieTrace(){static const bool on=GetEnvironmentVariableW(L"RECON_MOVIE_TRACE",nullptr,0)>0;return on;}
-static void MfLog(const char*fmt,...){if(!logFile)return;va_list a;va_start(a,fmt);vfprintf(logFile,fmt,a);va_end(a);fputc('\n',logFile);fflush(logFile);}
+// 세 스레드(엔진·그리기·MF 알림)가 부른다: 한 줄을 버퍼에 다 만들어 한 번에 쓴다(나눠 쓰면 줄이 섞인다)
+static void MfLog(const char*fmt,...){if(!logFile)return;char b[4096];va_list a;va_start(a,fmt);int n=vsnprintf(b,sizeof b-1,fmt,a);va_end(a);if(n<0)return;n=std::min(n,int(sizeof b)-2);b[n]='\n';b[n+1]=0;fputs(b,logFile);fflush(logFile);}
 static struct MfApi{bool tried=false,ok=false;HMODULE dll=nullptr;
  HRESULT(WINAPI*Startup)(ULONG,DWORD)=nullptr;HRESULT(WINAPI*Shutdown)()=nullptr;
  HRESULT(WINAPI*CreateAttributes)(IMFAttributes**,UINT32)=nullptr;HRESULT(WINAPI*CreateDXGIDeviceManager)(UINT*,IMFDXGIDeviceManager**)=nullptr;} mfApi;
