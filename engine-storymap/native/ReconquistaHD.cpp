@@ -904,7 +904,7 @@ static void __cdecl SeenSet(){if(reviewEnabled){((void(__cdecl*)(int))0x41c760)(
 static const wchar_t FLOW_WORD[]=L"흐름";
 // 1.4 d2dbacklog.inc(backlog.inc 뒤): 새 기록 화면이 지도의 창·D2D 를 같이 쓴다. flow.inc 가 부르는 것들
 static bool blOpen=false;static ULONGLONG blCloseTick=0;
-static void BlMark(int n);static void BlArrive(int gid);static void BlLoopResult(int result);static LRESULT BlProc(HWND,UINT,WPARAM,LPARAM);static void BlDraw();static void BlFrame(double ms);static void BlSearchStep(int dir);static void BlOpen(int via);static void BlTest(int op,LPARAM lp);
+static void BlMark(int n);static void BlArrive(int gid);static void BlLoopResult(int result);static LRESULT BlProc(HWND,UINT,WPARAM,LPARAM);static void BlDraw();static void BlFrame(double ms);static void BlSearchStep(int dir);static void BlOpen(int via);static void BlTest(int op,LPARAM lp);static void DwTest(int op,LPARAM lp);
 #include "flow.inc"
 #include "movie.inc"
 static bool FCBlockInput(UINT m){return (fcOpen||blOpen)&&FCInputMessage(m);}
@@ -996,6 +996,7 @@ static int __cdecl Layout(HWND h,UINT msg,WPARAM wp,LPARAM lp){
   if(msg==WM_APP+82){BacklogJump();return 1;}   // backlog.inc: from the 기록
   if(msg==WM_APP+88){BlOpen(int(wp));return 1;}   // 1.4 d2dbacklog.inc: 새 기록 화면(들머리에서 보낸 것)
   if(perf&&msg==WM_APP+80&&wp>=220&&wp<240){BlTest(int(wp),lp);return 1;}   // 1.4 d2dbacklog.inc 시험
+  if(perf&&msg==WM_APP+80&&wp>=240&&wp<250){DwTest(int(wp),lp);return 1;}   // 1.4 dwritetext.inc 시험
   if(perf&&msg==WM_APP+80){PerfCommand(h,wp);return 1;}
   if(perf&&msg==WM_APP+87){SeedTestJump(int(wp));return 1;}   // tests (seedjump.inc): a main jump to order wp without the map
   if(perf&&msg==WM_APP+84){DumpVar(uint32_t(wp));return 1;}   // tests: a VM variable and what it points at
@@ -1209,6 +1210,7 @@ static void PerfCommand(HWND hwnd,WPARAM op){
 }
 #include "text4k.inc"
 #include "chronicle_proto.inc"
+#include "dwritetext.inc"
 #include "backlog.inc"
 #include "d2dbacklog.inc"
 struct Hook {uintptr_t addr;unsigned len;const unsigned char* expected;void* replacement;void** original;};
@@ -1225,6 +1227,7 @@ static bool Install(){
  *(void**)0x474150=(void*)FCCreateFile;*(void**)0x474130=(void*)FCDeleteFile;*(void**)0x474134=(void*)FCCopyFile;*(void**)0x47419c=(void*)FCFindFirst;
  oldMciCreate=*(decltype(oldMciCreate)*)0x474214;*(void**)0x474214=(void*)MovieCreate;*(void**)0x474318=(void*)MovieMove;   // movie.inc: MCIWndCreateA·MoveWindow
  *(void**)0x47406c=(void*)Present;*(void**)0x474374=(void*)ToClient;*(void**)0x47425c=(void*)ToScreen;*(void**)0x474270=(void*)ClipToGame;*(void**)0x474260=(void*)Invalidate;*(void**)0x4742d0=(void*)WindowShow;
+ if(DwOn())*(void**)0x47402c=(void*)DwTextOut;   // 1.4 dwritetext.inc: TextOutA(4배 글리프의 자리·글자)
  if(GetEnvironmentVariableW(L"RECON_HITCH",nullptr,0)>0){*(void**)0x4740b0=(void*)HitchSleep;*(void**)0x4740e8=(void*)HitchRead;}   // hitch.inc: the game thread's sleeps and file reads
  for(unsigned i=0;i<pageCount;i++){DWORD ignored;VirtualProtect((void*)pages[i],4096,protections[i],&ignored);}return true;}
 BOOL WINAPI DllMain(HINSTANCE, DWORD reason,LPVOID reserved){if(reason==DLL_PROCESS_ATTACH){if(!Install())return FALSE;LoadfixApply();}

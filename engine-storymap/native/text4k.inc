@@ -10,6 +10,8 @@
 // line, and laid on the page's 4x shadow (and its other-quality copy and mask) with the same formula. 4x text only runs
 // on the engine's 4x path (0x4146b0 true, the default font smoothing).
 struct Glyph4 {int w=0,h=0;std::vector<unsigned char> px;};
+struct DwText{int calls=0;int x=0,y=0,n=0;char s[8]{};};static DwText dwText,dwTake;   // 1.4 dwritetext.inc: 이 글리프를 그린 TextOutA(가로챔)
+static bool DwOn();static void DwGlyph(Glyph4&g4,int found,int code);
 static std::unordered_map<uint64_t,Glyph4> glyphs4;static size_t glyphBytes=0;
 static uint64_t renderFails=0,placeMisses=0;   // the two ways a glyph ends up widened (perf: the first 30 of each are logged)
 static uint64_t store1xSkipped=0,lines1x=0;    // GlyphStore below; lines the engine drew on its 1x path
@@ -27,7 +29,7 @@ static uint32_t TextFontKey(){HDC dc=*(HDC*)0x4e95dc;HGDIOBJ f=dc?GetCurrentObje
  int thick=(textStyle&&*(int*)((char*)textStyle+0x24))?1:0;
  if(f==textFontCachedObj&&thick==textFontCachedThick)return textFontCachedKey;
  LOGFONTA lf{};if(!GetObjectA(f,sizeof lf,&lf))return 0;
- uint32_t h=2166136261u;auto p=(const unsigned char*)&lf;for(size_t i=0;i<sizeof lf;i++){h^=p[i];h*=16777619u;}if(thick)h^=0x9e3779b9u;
+ uint32_t h=2166136261u;auto p=(const unsigned char*)&lf;for(size_t i=0;i<sizeof lf;i++){h^=p[i];h*=16777619u;}if(thick)h^=0x9e3779b9u;if(DwOn())h^=0x2545f491u;   // 1.4: 래스터 방식(dwritetext)도 키에
  textFontCachedObj=f;textFontCachedThick=thick;textFontCachedKey=h;return h;}
 static int line4DirtyW=0;static uint64_t line4Gen=0;
 static void Line4Begin(){Bitmap*l=LineBitmap();if(!l||l->w<=0||l->h<=0)return;
@@ -51,12 +53,12 @@ static int __cdecl TextLine(void*a,void*b,void*c,void*d,void*e,void*f,void*g,voi
  if(textSkipTest&&flowWarmStage==2&&fcStoryEntered&&!nesting)return 0;
  static const bool force1x=GetEnvironmentVariableW(L"RECON_TEXT_1X",nullptr,0)>0;if(force1x)*(int*)0x47af3c=0;   // tests: the engine's 1x path, as while skipping
  bool scale4=((int(__cdecl*)())0x4146b0)()!=0;textActive=scale4&&!nesting;textStyle=a;line4Ready=false;if(!scale4&&!nesting)lines1x++;if(perf&&logFile&&!nesting){fprintf(logFile,"text_line 4x=%d smoothing=%d%c",int(scale4),*(int*)0x47af3c,10);fflush(logFile);}
- if(nesting)linesNested++;if(textDepth)linesInner++;textDepth++;
+ if(nesting)linesNested++;if(textDepth)linesInner++;textDepth++;if(!nesting)dwText.calls=0;
  int r=oldTextLine(a,b,c,d,e,f,g,h);textDepth--;textActive=false;return r;}
 // Right after 0x413ab0's 4x path has averaged a new glyph into the line bitmap (0x4141d8, before it decides whether this
 // font uses the glyph cache: the 연표 font does not): its frame holds the pen x (+0x10), the width written (+0x44) and the
 // code (+0x8c); the 4x DIB still holds the glyph.
-static void __stdcall GlyphRendered(unsigned char* frame){
+static void __stdcall GlyphRendered(unsigned char* frame){dwTake=dwText;dwText.calls=0;
  Bitmap*l=LineBitmap(),*d=GlyphDib();int code=*(int*)(frame+0x8c);
  auto early=[&](int why){glyphEarly[why]++;lastEarlyCode=code;lastEarlyWhy=why;
   if(perf&&logFile&&glyphEarly[0]+glyphEarly[1]+glyphEarly[2]+glyphEarly[3]<=30){fprintf(logFile,"text4k glyph_early code=%04x why=%d nesting=%d depth=%d l=%dx%d/%d d=%dx%d/%d pen=%d width=%d\n",code,why,nesting,textDepth,l?l->w:-1,l?l->h:-1,l?l->format:-1,d?d->w:-1,d?d->h:-1,d?d->format:-1,*(int*)(frame+0x10),*(int*)(frame+0x44));fflush(logFile);}};
@@ -72,6 +74,7 @@ static void __stdcall GlyphRendered(unsigned char* frame){
    fprintf(logFile,"text4k render_miss code=%04x w=%d h=%d x=%d nearest_column=%d pixels_off=%d of %d\n",code,w,h,x,bestc,best,w*h);fflush(logFile);}
   Line4Widen(x,y,w,h);return;}
  Glyph4 g4;g4.w=4*w;g4.h=4*h;g4.px.resize(size_t(g4.w)*g4.h);for(int r=0;r<g4.h;r++)memcpy(g4.px.data()+size_t(r)*g4.w,d->pixels+size_t(r)*d->pitch+found,size_t(g4.w));
+ DwGlyph(g4,found,code);   // 1.4 dwritetext.inc: 맞으면 덮임값만 DirectWrite 회색조로
  Line4Put(4*x,4*y,g4.w,g4.h,g4.px.data(),g4.w);textStats[0]++;
  uint64_t key=(uint64_t(TextFontKey())<<32)|uint32_t(code);if(glyphBytes>(64u<<20)){glyphs4.clear();glyphBytes=0;}
  if(perf&&logFile){static std::unordered_map<uint32_t,int> seenKeys;if(seenKeys.emplace(uint32_t(key>>32),0).second){HDC dc=*(HDC*)0x4e95dc;LOGFONTA lf{};HGDIOBJ f=dc?GetCurrentObject(dc,OBJ_FONT):nullptr;if(f)GetObjectA(f,sizeof lf,&lf);
