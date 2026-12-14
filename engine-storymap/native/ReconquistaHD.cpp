@@ -805,7 +805,10 @@ static View Viewport(HWND hwnd){RECT r{};GetClientRect(hwnd,&r);int w=r.right,h=
 static void ToLogical(const View&v,int&x,int&y){x=(int)floor(double(x-v.x)*800/std::max(1,v.w));y=(int)floor(double(y-v.y)*600/std::max(1,v.h));}
 static void ToPhysical(const View&v,LONG&x,LONG&y){x=v.x+(int)ceil(double(x)*v.w/800);y=v.y+(int)ceil(double(y)*v.h/600);}
 static BOOL WINAPI Invalidate(HWND h,const RECT* r,BOOL erase){if(r&&h==Game()){auto v=Viewport(h);RECT z{v.x+MulDiv(r->left,v.w,800),v.y+MulDiv(r->top,v.h,600),v.x+(int)ceil(double(r->right)*v.w/800),v.y+(int)ceil(double(r->bottom)*v.h/600)};return InvalidateRect(h,&z,erase);}return InvalidateRect(h,r,erase);}
-static BOOL WINAPI ToClient(HWND h,LPPOINT p){BOOL ok=ScreenToClient(h,p);if(ok&&h==Game()){auto v=Viewport(h);int x=p->x,y=p->y;ToLogical(v,x,y);p->x=x;p->y=y;}return ok;}
+// 1.4 시험(RECON_PERF, op 236): 숨은 데스크톱엔 진짜 커서가 없어(GetCursorPos 는 입력 데스크톱에서만) 엔진의 영역 판정이 엉뚱하다 —
+// 시험이 정한 논리 좌표를 돌려준다. 시험 op 를 보내지 않으면 언제나 꺼져 있다.
+static bool testCursor=false;static int testCursorX=0,testCursorY=0;
+static BOOL WINAPI ToClient(HWND h,LPPOINT p){if(testCursor&&h==Game()){p->x=testCursorX;p->y=testCursorY;return TRUE;}BOOL ok=ScreenToClient(h,p);if(ok&&h==Game()){auto v=Viewport(h);int x=p->x,y=p->y;ToLogical(v,x,y);p->x=x;p->y=y;}return ok;}
 static BOOL WINAPI ToScreen(HWND h,LPPOINT p){if(h==Game()){auto v=Viewport(h);ToPhysical(v,p->x,p->y);}return ClientToScreen(h,p);}
 // The chronicle drags with the cursor clipped to ClientToScreen(0,0) plus the engine's 800x600 size, which in HD was an
 // 800x600 box of physical pixels at the viewport's corner. Map the logical box onto the viewport. Probe runs never clip.
@@ -846,8 +849,9 @@ using VarFn=Variable*(__cdecl*)(Variable*,short*);using VarHashFn=Variable*(__cd
 static void ChoiceAtWait(Variable*v);         // a choice waiting for the pause loop (below)
 static Variable* __cdecl VarFind(Variable*v,short*index){if(v&&v->scope==0){if(auto p=FCVar(v->hash,nullptr))return p;if(v->hash==flowFast.hash){SeedFlowRead();return &flowFast;}if(v->hash==flowMark.hash)return &flowMark;if(v->hash==configVisibleVar.hash)return &configVisibleVar;if(auto p=ReviewVar(v->hash))return p;if(auto p=ReviewChronicle(v->hash))return p;}Variable*p=oldVarFind(v,index);ChoiceAtWait(p);return p;}
 static bool MapTabPressed(const Variable*v);   // the text box's 「지도」 button (below)
+static bool BlRetPressed(const Variable*v);static bool BlChoiceWheel(Variable*v);static bool BlKeyOpen();   // d2dbacklog.inc: 기록의 들머리(@ret 6, 선택지 휠, PgUp)
 static void ReplayNoSave(Variable*v);         // a save or load chosen in a replay (below)
-static Variable* __cdecl VarWrite(Variable*v,short*index){if(MapTabPressed(v))return oldVarWrite(v,index);ReplayNoSave(v);if(v&&v->scope==0){if(auto p=FCVar(v->hash,v))return p;if(v->hash==flowFast.hash){int st=v->value;if(FCLoadingActive()&&st==2&&fcStartStage<2)st=fcStartStage;int prev=flowWarmStage;flowFast.value=st;flowWarmStage=st;if(prev==2&&st!=2){fcStoryEntered=false;FastStubFinish();}return &flowFast;}if(v->hash==flowMark.hash){flowMark.value=v->value;flowArriveTick=GetTickCount64();if(v->value>0){GameTitle(L"레콩키스타 · 검수용 재생 (F11: 이야기 흐름)");if(forceStartupFullscreen){forceStartupFullscreen=false;PostMessageW(Game(),WM_KEYDOWN,VK_F4,0);}}if(logFile){fprintf(logFile,"flow_arrived=%d fast=%d\n",v->value,flowFast.value);fflush(logFile);}return &flowMark;}if(v->hash==configVisibleVar.hash){configVisibleVar.value=v->value;PostMessageW(Game(),WM_APP+81,0,0);return &configVisibleVar;}if(auto p=ReviewVar(v->hash))return p;}return oldVarWrite(v,index);}
+static Variable* __cdecl VarWrite(Variable*v,short*index){if(MapTabPressed(v)||BlRetPressed(v)||BlChoiceWheel(v))return oldVarWrite(v,index);ReplayNoSave(v);if(v&&v->scope==0){if(auto p=FCVar(v->hash,v))return p;if(v->hash==flowFast.hash){int st=v->value;if(FCLoadingActive()&&st==2&&fcStartStage<2)st=fcStartStage;int prev=flowWarmStage;flowFast.value=st;flowWarmStage=st;if(prev==2&&st!=2){fcStoryEntered=false;FastStubFinish();}return &flowFast;}if(v->hash==flowMark.hash){flowMark.value=v->value;flowArriveTick=GetTickCount64();if(v->value>0){GameTitle(L"레콩키스타 · 검수용 재생 (F11: 이야기 흐름)");if(forceStartupFullscreen){forceStartupFullscreen=false;PostMessageW(Game(),WM_KEYDOWN,VK_F4,0);}}if(logFile){fprintf(logFile,"flow_arrived=%d fast=%d\n",v->value,flowFast.value);fflush(logFile);}return &flowMark;}if(v->hash==configVisibleVar.hash){configVisibleVar.value=v->value;PostMessageW(Game(),WM_APP+81,0,0);return &configVisibleVar;}if(auto p=ReviewVar(v->hash))return p;}return oldVarWrite(v,index);}
 static Variable* __cdecl VarHash(uint32_t hash){if(auto p=FCVar(hash,nullptr))return p;if(hash==flowFast.hash)return &flowFast;if(hash==flowMark.hash)return &flowMark;if(hash==configVisibleVar.hash)return &configVisibleVar;if(auto p=ReviewVar(hash))return p;if(auto p=ReviewChronicle(hash))return p;return oldVarHash(hash);}
 static Variable* VarOf(uint32_t hash){return oldVarHash?oldVarHash(hash):nullptr;}   // a VM variable by its hash, the engine's own lookup
 // The text box's buttons by key (11-25, the user: 「플레이 창에서 단축키로 게임 조작 가능하게. 지금은 하단 커맨드들은
@@ -878,12 +882,13 @@ static const struct ConsoleKeyButton{WPARAM vk;int id;}consoleKeys[]={{'S',12},{
 static int choiceLater=0;static ULONGLONG choiceAt=0;
 static bool ConsoleChoose(int id,bool later){Variable*sel=VarOf(0x405ba90fu),*ret=VarOf(0xcaceeb7fu);if(!sel||!ret)return false;if(SaveLoadChoice(id)&&FCReplaying())id=13;
  if(sel->value==0){ret->value=id;sel->value=2;return true;}if(!later)return false;choiceLater=id;choiceAt=GetTickCount64();return true;}
-static void ChoiceAtWait(Variable*v){if(!v||v->hash!=0x405ba90fu||v->value!=0)return;BacklogLeft();if(!choiceLater)return;int id=choiceLater;choiceLater=0;if(GetTickCount64()-choiceAt>3000)return;
+static ULONGLONG blSelTick=0,blChoiceTick=0;   // d2dbacklog.inc: 콘솔·선택지 대기 고리가 @is_select 0 을, 선택지 고리가 $1ceab3b0 을 마지막으로 읽은 때
+static void ChoiceAtWait(Variable*v){if(v&&v->hash==0x1ceab3b0u)blChoiceTick=GetTickCount64();if(!v||v->hash!=0x405ba90fu||v->value!=0)return;blSelTick=GetTickCount64();BacklogLeft();if(!choiceLater)return;int id=choiceLater;choiceLater=0;if(GetTickCount64()-choiceAt>3000)return;
  if(Variable*ret=VarOf(0xcaceeb7fu)){ret->value=id;v->value=2;if(logFile){fprintf(logFile,"console_choice id=%d at_wait%c",id,10);fflush(logFile);}}}
 static bool ConsoleKey(UINT msg,WPARAM wp,LPARAM lp){if(msg!=WM_KEYDOWN||(lp&(1L<<30)))return false;
  if(wp=='M'){OpenFlowChart();return true;}
  if(wp=='A'&&AutoOn()){AutoRateStep();return true;}   // auto runs: its rate (auto_rate.inc)
- for(auto&k:consoleKeys){if(k.vk!=wp)continue;if(!ConsoleChoose(k.id,false))return false;if(logFile){fprintf(logFile,"console_key vk=%02x id=%d%c",unsigned(wp),k.id,10);fflush(logFile);}return true;}
+ for(auto&k:consoleKeys){if(k.vk!=wp)continue;if(k.id==6&&BlKeyOpen()){if(logFile){fprintf(logFile,"console_key vk=%02x id=%d d2d%c",unsigned(wp),k.id,10);fflush(logFile);}return true;}if(!ConsoleChoose(k.id,false))return false;if(logFile){fprintf(logFile,"console_key vk=%02x id=%d%c",unsigned(wp),k.id,10);fflush(logFile);}return true;}
  return false;}
 // The chronicle's scroll position (x $4d7f11ee max $704d8d29, y $b1fffe23 max $d95c0a13) set at once, any glide stopped.
 static bool ChroniclePosition(int*x,int*y,int*xmax,int*ymax){if(!oldVarHash)return false;Variable *vx=oldVarHash(0x4d7f11eeu),*vy=oldVarHash(0xb1fffe23u),*mx=oldVarHash(0x704d8d29u),*my=oldVarHash(0xd95c0a13u);
@@ -897,9 +902,12 @@ static void __cdecl SeenSet(){if(reviewEnabled){((void(__cdecl*)(int))0x41c760)(
 #include "compare.inc"
 // The story map's short name on the 연표 / map switch (11-25, the user: 「지도는 적당한 단어가 아니다」)
 static const wchar_t FLOW_WORD[]=L"흐름";
+// 1.4 d2dbacklog.inc(backlog.inc 뒤): 새 기록 화면이 지도의 창·D2D 를 같이 쓴다. flow.inc 가 부르는 것들
+static bool blOpen=false;static ULONGLONG blCloseTick=0;
+static void BlMark(int n);static void BlArrive(int gid);static void BlLoopResult(int result);static LRESULT BlProc(HWND,UINT,WPARAM,LPARAM);static void BlDraw();static void BlFrame(double ms);static void BlSearchStep(int dir);static void BlOpen(int via);static void BlTest(int op,LPARAM lp);
 #include "flow.inc"
 #include "movie.inc"
-static bool FCBlockInput(UINT m){return fcOpen&&FCInputMessage(m);}
+static bool FCBlockInput(UINT m){return (fcOpen||blOpen)&&FCInputMessage(m);}
 
 static void AddReviewMenu(){if(!oldMenu)return;HMENU m=GetSubMenu(oldMenu,0);if(!m)return;reviewMenu=m;if(GetMenuState(m,0x7e43,MF_BYCOMMAND)==UINT(-1))AppendMenuW(m,MF_STRING|MF_ENABLED,0x7e43,L"이야기 흐름\tF11");if(GetMenuState(m,REVIEW_ID,MF_BYCOMMAND)==UINT(-1)){AppendMenuW(m,MF_SEPARATOR,0,nullptr);AppendMenuW(m,MF_STRING|MF_ENABLED,REVIEW_ID,L"검수용 모든 콘텐츠 개방\tCtrl+F10");}CheckMenuItem(m,REVIEW_ID,MF_BYCOMMAND|(reviewEnabled?MF_CHECKED:MF_UNCHECKED));}
 static bool SetReview(bool enabled){Init();wchar_t path[MAX_PATH];swprintf_s(path,L"%s\\review-unlock.enabled",root);
@@ -986,12 +994,14 @@ static int __cdecl Layout(HWND h,UINT msg,WPARAM wp,LPARAM lp){
   }
   if(msg==WM_APP+81){SyncReviewButton();SyncQualityButton();SyncConfigButtons();return 1;}
   if(msg==WM_APP+82){BacklogJump();return 1;}   // backlog.inc: from the 기록
+  if(msg==WM_APP+88){BlOpen(int(wp));return 1;}   // 1.4 d2dbacklog.inc: 새 기록 화면(들머리에서 보낸 것)
+  if(perf&&msg==WM_APP+80&&wp>=220&&wp<240){BlTest(int(wp),lp);return 1;}   // 1.4 d2dbacklog.inc 시험
   if(perf&&msg==WM_APP+80){PerfCommand(h,wp);return 1;}
   if(perf&&msg==WM_APP+87){SeedTestJump(int(wp));return 1;}   // tests (seedjump.inc): a main jump to order wp without the map
   if(perf&&msg==WM_APP+84){DumpVar(uint32_t(wp));return 1;}   // tests: a VM variable and what it points at
   if(perf&&msg==WM_APP+85){DumpElem(uint32_t(wp),int(HIWORD(lp)),int(LOWORD(lp)));return 1;}   // tests: one element of a VM array
   if(perf&&msg==WM_APP+83){bool ok=ChronicleMoveTo(int(wp),int(lp));if(logFile){int x=0,y=0,mx=0,my=0;ChroniclePosition(&x,&y,&mx,&my);fprintf(logFile,"chronicle_moved ok=%d at=%d,%d max=%d,%d\n",ok,x,y,mx,my);fflush(logFile);}return 1;}   // tests: put the chronicle at x,y
-  if(fcOpen&&FCInputMessage(msg))return 1;
+  if((fcOpen||blOpen)&&FCInputMessage(msg))return 1;
   if(ConfigButtonMessage(h,msg,wp,lp))return 1;
   if(msg==WM_DRAWITEM&&wp==QUALITY_ID&&lp){DrawQualityButton((const DRAWITEMSTRUCT*)lp);return 1;}
   if(msg==WM_COMMAND&&LOWORD(wp)==QUALITY_ID&&HIWORD(wp)==BN_CLICKED&&(HWND)lp==qualityButton){ToggleQuality();SetFocus(h);return 1;}
@@ -1200,6 +1210,7 @@ static void PerfCommand(HWND hwnd,WPARAM op){
 #include "text4k.inc"
 #include "chronicle_proto.inc"
 #include "backlog.inc"
+#include "d2dbacklog.inc"
 struct Hook {uintptr_t addr;unsigned len;const unsigned char* expected;void* replacement;void** original;};
 #include "hooks.inc"
 static bool Install(){

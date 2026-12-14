@@ -53,7 +53,7 @@ static void FCRebuildReadCounts(){
 static void FCReadSave(){if(fcRead.empty()||!fcReadDirty)return;wchar_t p[MAX_PATH],t[MAX_PATH];swprintf_s(p,L"%s\\storymap-read.bin",root);swprintf_s(t,L"%s\\storymap-read.tmp",root);FILE*f=nullptr;if(_wfopen_s(&f,t,L"wb")||!f)return;int n=int(fcNodes.size());bool ok=fwrite("RKSR0001",1,8,f)==8&&fwrite(&n,4,1,f)==1&&fwrite(&fcHere,4,1,f)==1&&fwrite(fcRead.data(),1,fcRead.size(),f)==fcRead.size();fclose(f);if(ok&&MoveFileExW(t,p,MOVEFILE_REPLACE_EXISTING)){fcReadDirty=0;fcReadSaved=GetTickCount64();}}
 static void FCReadLoad(){fcRead.assign((fcNodes.size()+7)/8,0);wchar_t p[MAX_PATH];swprintf_s(p,L"%s\\storymap-read.bin",root);FILE*f=nullptr;if(!_wfopen_s(&f,p,L"rb")&&f){char magic[8]{};int n=0,here=-1;if(fread(magic,1,8,f)==8&&!memcmp(magic,"RKSR0001",8)&&fread(&n,4,1,f)==1&&n==int(fcNodes.size())&&fread(&here,4,1,f)==1){if(fread(fcRead.data(),1,fcRead.size(),f)==fcRead.size()&&here>=-1&&here<n)fcHere=here;else fcRead.assign(fcRead.size(),0);}fclose(f);}FCRebuildReadCounts();}
 static int fcHereChapterLogged=-1;
-static void FCMark(int gid){if(gid<0||gid>=int(fcGidNode.size()))return;int n=fcGidNode[gid];if(n<0)return;fcHere=n;
+static void FCMark(int gid){if(gid<0||gid>=int(fcGidNode.size()))return;int n=fcGidNode[gid];if(n<0)return;fcHere=n;BlMark(n);   // d2dbacklog.inc: 기록 고리
  if(perf&&logFile)fprintf(logFile,"inflow line order=%d kind=%d\n",fcNodes[n].order,fcNodes[n].kind);   // review tests (RECON_PERF): each line shown
  if(!FCIsRead(n)){
   fcRead[n>>3]|=(unsigned char)(1<<(n&7));fcReadDirty++;
@@ -96,7 +96,7 @@ static bool FCLoad(){if(!fcNodes.empty())return true;if(fcLoadTried)return false
 
 #include "seedjump.inc"
 // 도착 처리(예전 FCVar FV_HERE 안의 것을 뽑음): 감기 중 here 가 목표에 닿을 때, 그리고 씨앗이 목표 자신일 때 불러온 뒤 첫 FCLoop 에서(seedjump.inc)
-static void FCArrive(int id){flowFast.value=flowWarmStage=0;fcStoryEntered=false;{LONGLONG ts=Now();FastStubFinish();sjStubMs=Ms(ts);}fcVars[0].value=0;flowMark.value=fcPending+1;flowArriveTick=GetTickCount64();fcLoading=false;probeShots=0;FCMark(id);FCCover(false);
+static void FCArrive(int id){flowFast.value=flowWarmStage=0;fcStoryEntered=false;{LONGLONG ts=Now();FastStubFinish();sjStubMs=Ms(ts);}fcVars[0].value=0;flowMark.value=fcPending+1;flowArriveTick=GetTickCount64();fcLoading=false;probeShots=0;BlArrive(id);FCMark(id);FCCover(false);
  *(int*)0x494894=*(int*)0x494898=*(int*)0x4948a0=0;
  if(fcReplay){fcReplayStage=2;fcReplayPlayTick=GetTickCount64();if(!fcTitleBefore[0])wcsncpy_s(fcTitleBefore,titleWant,_TRUNCATE);GameTitle(L"레콩키스타 · 다시보기 중 · Esc 끝내기 · F11 이야기 흐름");}   // 13.6: 창 글자(ANSI 창) 대신 titleWant
  else if(fcProtected)GameTitle(L"레콩키스타 · 검수 중 (저장 보호) · F11 이야기 흐름");
@@ -146,7 +146,7 @@ static int __cdecl FCLoop(){
  if(fcReopen==2){fcReopen=3;fcReopenArm=GetTickCount64();SetTimer(fcWindow,FC_REOPEN_TIMER,50,nullptr);}
  if(fcReplay&&fcReplayStage==2&&titleShownTick>fcReplayPlayTick)FCReplayReturn("title_shown",FC_IN_STEP);
  SeedResume();   // seedjump.inc: 씨앗을 불러온 뒤 첫 걸음
- int result=fcOldLoop();
+ int result=fcOldLoop();BlLoopResult(result);   // d2dbacklog.inc: 보통 불러오기(2)·처음부터(5)면 기록 고리를 비운다
  if(fcConvert&&result==5){result=fcConvert;fcConvert=0;*(int*)0x494888=result;}
  if(fcReopen==1&&(result==2||result==5))fcReopen=2;
  if(fcTitleQueued&&result==5){fcTitleQueued=false;strcpy_s((char*)0x513430,260,"start");fcVars[0].value=0;flowFast.value=flowWarmStage=0;fcStoryEntered=false;FastStubFinish();configVisibleVar.value=0;FCLog("replay_to_title");return 5;}
@@ -738,6 +738,7 @@ static void FCSceneCover(){
  D2DDim(0,0,800,600,150);D2DText(fcCoverText,400,300,true,17,FC_WHITE,1);
 }
 static void FCPageDraw(){
+ if(blOpen){BlDraw();if(fcAsk)FCAskPanel();return;}   // d2dbacklog.inc: 새 기록 화면(묻기는 그 위에)
  if(fcOverScene){FCSceneCover();return;}
  if(fcPage<2)DrawMap(fcPage);else DrawChapter();
  if(fcHelp)DrawHelp();
@@ -774,7 +775,7 @@ static void FCRender(HWND,HDC target=nullptr,bool copyToDC=false){
  HRESULT hr=fcHrt->EndDraw();
  if(hr==D2DERR_RECREATE_TARGET){FCD2DDropTarget();if(!Off(OFF_REDRAWLOST)&&fcWindow)InvalidateRect(fcWindow,nullptr,FALSE);}   // review fix (A2): the lost frame never reached the screen
  double ms=Ms(t0);
- if(logFile){fprintf(logFile,"inflow render page=%d ms=%.1f size=%ldx%ld d2d=1\n",fcPage,ms,r.right,r.bottom);if(probe||perf||hitch)fflush(logFile);}
+ if(blOpen)BlFrame(ms);else if(logFile){fprintf(logFile,"inflow render page=%d ms=%.1f size=%ldx%ld d2d=1\n",fcPage,ms,r.right,r.bottom);if(probe||perf||hitch)fflush(logFile);}
 }
 
 static void FCSnapshot(){
@@ -865,7 +866,7 @@ static LRESULT CALLBACK FCEditProc(HWND h,UINT m,WPARAM w,LPARAM l){
  if(m==WM_IME_STARTCOMPOSITION)fcComposing=true;
  if(m==WM_IME_ENDCOMPOSITION)fcComposing=false;
  if(m==WM_KEYDOWN&&!FCComposing(h)){
-  if(w==VK_RETURN){SearchChanged();return 0;}
+  if(w==VK_RETURN){if(blOpen)BlSearchStep(GetKeyState(VK_SHIFT)<0?1:-1);else SearchChanged();return 0;}
   if(w==VK_UP||w==VK_DOWN||w==VK_PRIOR||w==VK_NEXT||w==VK_ESCAPE||w==VK_F11||w==VK_F1)return SendMessageW(GetParent(h),m,w,l);
  }
  if(m==WM_CHAR&&(w==VK_RETURN||w==VK_ESCAPE||w=='\t'))return 0;
@@ -879,6 +880,7 @@ static void FCToChronicle(){
 void FCChronicleUp(){if(!fcCoverChronicle)return;fcCoverChronicle=false;FCCover(false);FCLog("chronicle_up");}
 
 static LRESULT CALLBACK FCProc(HWND h,UINT m,WPARAM w,LPARAM l){int x=(short)LOWORD(l),y=(short)HIWORD(l);
+ if(blOpen&&!(m==WM_TIMER&&w==FC_REOPEN_TIMER))return BlProc(h,m,w,l);   // d2dbacklog.inc: 새 기록 화면이 열린 동안
  if(m==WM_TIMER&&w==FC_REOPEN_TIMER){ULONGLONG now=GetTickCount64();
   if(fcReopen==3&&((now-lastLoadTick>120&&now-fcReopenArm>80)||now-fcReopenArm>8000)){KillTimer(h,FC_REOPEN_TIMER);fcReopen=0;PostMessageW(Game(),WM_FCREOPEN,0,0);}return 0;}
  if(fcCover&&!fcOpen){if(m==WM_TIMER&&w==FC_COVER_TIMER){if(GetTickCount64()-fcCoverSince>(fcCoverChronicle?3000u:120000u)){FCLog("cover_timeout");if(!fcCoverChronicle&&fcLoading){fcLoading=false;fcQueued=false;flowFast.value=flowWarmStage=0;fcStoryEntered=false;FastStubFinish();*(int*)0x494894=*(int*)0x494898=*(int*)0x4948a0=0;FCLog("cover_timeout: fast run stopped");}fcCoverChronicle=false;FCCover(false);}return 0;}if(FCInputMessage(m)||m==WM_MOUSELEAVE)return 0;}
@@ -921,7 +923,7 @@ static void FCDrainInput(){MSG m;while(PeekMessageW(&m,Game(),WM_KEYFIRST,WM_KEY
 static void FCEnsureWindow(){if(fcWindow)return;
  WNDCLASSW wc{};wc.lpfnWndProc=FCProc;wc.hInstance=GetModuleHandleW(L"ReconquistaHD.dll");wc.hCursor=LoadCursorW(nullptr,MAKEINTRESOURCEW(32512));wc.lpszClassName=L"ReconquistaInGameFlow";wc.style=CS_DBLCLKS;RegisterClassW(&wc);fcWindow=CreateWindowExW(0,wc.lpszClassName,L"이야기 흐름",WS_CHILD|WS_CLIPCHILDREN,0,0,1,1,game,nullptr,wc.hInstance,nullptr);
  fcSearch=CreateWindowExW(0,L"EDIT",L"",WS_CHILD|ES_AUTOHSCROLL,0,0,1,1,fcWindow,(HMENU)0x7e51,wc.hInstance,nullptr);if(fcSearch)fcOldEditProc=(WNDPROC)SetWindowLongPtrW(fcSearch,GWLP_WNDPROC,(LONG_PTR)FCEditProc);}
-static void OpenFlowChart(){Init();LONGLONG topen=Now();FCLog("open_request");if(fcOpen||fcLoading)return;if(!FCLoad()){MessageBoxW(Game(),L"이야기 흐름 자료를 읽을 수 없습니다.",L"이야기 흐름",MB_OK|MB_ICONERROR);return;}game=Game();
+static void OpenFlowChart(){Init();LONGLONG topen=Now();FCLog("open_request");if(fcOpen||fcLoading||blOpen)return;if(!FCLoad()){MessageBoxW(Game(),L"이야기 흐름 자료를 읽을 수 없습니다.",L"이야기 흐름",MB_OK|MB_ICONERROR);return;}game=Game();
  using EnableImeFn=BOOL(WINAPI*)(HWND,BOOL);
  auto enableIme=(EnableImeFn)GetProcAddress(GetModuleHandleW(L"user32.dll"),"WINNLSEnableIME");
  BOOL oldIme=enableIme?enableIme(game,TRUE):TRUE;
@@ -945,7 +947,8 @@ static LRESULT CALLBACK FCGameProc(HWND h,UINT m,WPARAM w,LPARAM l){
   if(m==WM_COMMAND||!(l&(1L<<30))){if(fcOpen)fcOpen=false;else OpenFlowChart();}return 0;
  }
  if(m==WM_CLOSE||m==WM_QUERYENDSESSION)FCReadSave();
- if(fcOpen&&FCInputMessage(m))return 0;
+ if((fcOpen||blOpen)&&FCInputMessage(m))return 0;
+ if(m==WM_MOUSEWHEEL&&blCloseTick&&GetTickCount64()-blCloseTick<300)return 0;   // d2dbacklog.inc: 닫은 휠의 꼬리가 글을 넘기지 않게
  return CallWindowProcA(fcPreviousProc,h,m,w,l);
 }
 static void FCSubclass(HWND h){if(!fcPreviousProc){auto old=(WNDPROC)SetWindowLongPtrA(h,GWLP_WNDPROC,(LONG_PTR)FCGameProc);if(old){fcPreviousProc=old;FCLog("window_connected");GameTitle(titleWant);FCLog("window_title set");SeedGenAttach(h);}}FCLoad();}
