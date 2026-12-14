@@ -14,6 +14,12 @@
 //   192 filled   - no pure picture texel (text covers it all): the mean of the picture blocks around it (CS fill)
 //   128 detail   - pure picture texels of more than one colour (4x art in the page): its texels are kept as they are
 //     0 unknown  - no pure picture texel and nothing around it to fill from: the mean of its 16 texels
+//
+// Only what changed runs again (12-15, 올림 07). CS diff finds the rectangle of the blocks this frame says differently
+// from the frame before (any class, any channel), CS plan widens it backwards for each dispatch by how far the
+// dispatches after it read (the fills 2 blocks each, a CuNNy pass its radius from the effect file) and writes each
+// dispatch's group count and rectangle, and the fills and the CuNNy passes skip what is outside their rectangle. A and
+// the 2x and 4x results keep the rest from before, which is what a whole run gives there: the same bytes every frame.
 
 struct PsIn {
     float4 pos    : SV_POSITION;
@@ -52,17 +58,6 @@ float4 PsCunnyClassify(PsIn i) : SV_TARGET {
     return float4(pure / n, 128.0 / 255.0);
 }
 
-// PS 17: drawn inside an occlusion predicate at the 1x size. A pixel passes where this frame's block says something
-// the upscaler's last input does not: then the fills and the upscaler run again. A block under text now says nothing.
-float4 PsCunnyCompare(PsIn i) : SV_TARGET {
-    int3 p = int3(int2(floor(i.pos.xy)), 0);
-    float4 k = tNfK.Load(p);
-    float4 a = tNfA.Load(p);
-    int c = NfClass(k.a);
-    if (c == 0 || (NfClass(a.a) == c && all(k.rgb == a.rgb))) discard;
-    return float4(1.0, 1.0, 1.0, 1.0);
-}
-
 // PS 18: the 4x result (rendered at the page size), shown by PS 7 as 4K is
 float4 PsCunnyMerge(PsIn i) : SV_TARGET {
     int2 x = int2(floor(i.pos.xy));
@@ -72,12 +67,17 @@ float4 PsCunnyMerge(PsIn i) : SV_TARGET {
     return float4(saturate(p.rgb + p.a * (tNfU.Load(int3(x, 0)).rgb - c.rgb)), 1.0);
 }
 
-// CS fill (three passes, K -> A -> B -> A): a block with no class takes the mean of the picture blocks in the 5x5 around
+// CS fill (three passes, K -> C -> B -> A): a block with no class takes the mean of the picture blocks in the 5x5 around
 // it (the first pass), or of the picture and the filled ones (the next two). Outside the texture Load gives 0: no class.
+// Each pass runs over its rectangle of the plan (t15: origin x, y and end x, y; entry 0 of the view the DLL binds).
 Texture2D<float4> csNfIn : register(t0);
 RWTexture2D<float4> csNfOut : register(u0);
+ByteAddressBuffer csNfRect : register(t15);
 
-void NfFill(int2 p, bool withFilled) {
+void NfFill(uint2 id, bool withFilled) {
+    uint4 r = csNfRect.Load4(0);
+    int2 p = int2(r.xy + id);
+    if (p.x >= int(r.z) || p.y >= int(r.w)) return;
     uint w, h;
     csNfIn.GetDimensions(w, h);
     if (p.x >= int(w) || p.y >= int(h)) return;
@@ -95,5 +95,113 @@ void NfFill(int2 p, bool withFilled) {
     csNfOut[p] = n > 0.0 ? float4(acc / n, 192.0 / 255.0) : own;
 }
 
-[numthreads(8, 8, 1)] void CsCunnyFillPicture(uint3 id : SV_DispatchThreadID) { NfFill(int2(id.xy), false); }
-[numthreads(8, 8, 1)] void CsCunnyFillAny(uint3 id : SV_DispatchThreadID) { NfFill(int2(id.xy), true); }
+[numthreads(8, 8, 1)] void CsCunnyFillPicture(uint3 id : SV_DispatchThreadID) { NfFill(id.xy, false); }
+[numthreads(8, 8, 1)] void CsCunnyFillAny(uint3 id : SV_DispatchThreadID) { NfFill(id.xy, true); }
+
+// CS diff (the 1x size): the rectangle of the blocks of this frame's K that differ from the frame before's in anything,
+// into a raw buffer the DLL fills with 0xffffffff first: min x, min y, ~max x, ~max y (so all four are InterlockedMin;
+// still 0xffffffff: nothing changed).
+Texture2D<float4> csNfNow : register(t0);
+Texture2D<float4> csNfWas : register(t1);
+RWByteAddressBuffer csNfBox : register(u0);
+groupshared uint gsNfBox[4];
+
+[numthreads(8, 8, 1)] void CsCunnyDiff(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex) {
+    if (gi < 4) gsNfBox[gi] = 0xffffffff;
+    GroupMemoryBarrierWithGroupSync();
+    uint w, h;
+    csNfNow.GetDimensions(w, h);
+    if (id.x < w && id.y < h && any(csNfNow.Load(int3(id.xy, 0)) != csNfWas.Load(int3(id.xy, 0)))) {
+        InterlockedMin(gsNfBox[0], id.x);
+        InterlockedMin(gsNfBox[1], id.y);
+        InterlockedMin(gsNfBox[2], ~id.x);
+        InterlockedMin(gsNfBox[3], ~id.y);
+    }
+    GroupMemoryBarrierWithGroupSync();
+    if (gi == 0 && gsNfBox[0] != 0xffffffff) {
+        uint was;
+        csNfBox.InterlockedMin(0, gsNfBox[0], was);
+        csNfBox.InterlockedMin(4, gsNfBox[1], was);
+        csNfBox.InterlockedMin(8, gsNfBox[2], was);
+        csNfBox.InterlockedMin(12, gsNfBox[3], was);
+    }
+}
+
+// CS plan (one thread, after the diff): the dispatches of the frame in order — the three fills, then the passes of the
+// two CuNNy stages — each get their group count (12 bytes, DispatchIndirect) and their rectangle (16 bytes: origin x, y
+// and end x, y, exclusive, in the pixels the dispatch writes). Backwards: the last pass of a stage runs where its output
+// can change, and each dispatch before it over what the one after it reads. Nothing changed: no groups anywhere.
+cbuffer NfPlanCB : register(b0) {
+    uint4 nfPlanSize;       // x, y: the 1x size; z, w: the passes of the two stages
+    uint4 nfPlanPass[6];    // per CuNNy pass (first stage, then second), four to an uint4: radius | (BLOCK_SIZE / 8) << 8
+};
+ByteAddressBuffer csNfBoxIn : register(t0);
+RWByteAddressBuffer csNfArgs : register(u0);
+RWByteAddressBuffer csNfRects : register(u1);
+
+int4 NfGrow(int4 r, int d, int2 size) { return int4(max(r.xy - d, 0), min(r.zw + d, size - 1)); }
+uint NfPassInfo(uint j) { return nfPlanPass[j >> 2][j & 3]; }
+void NfPlanEntry(uint e, int4 r, uint scale) {      // r: the input pixels the dispatch runs over (inclusive); 8 x 8 a group
+    csNfArgs.Store3(e * 12, uint3(uint(r.z - r.x) / 8 + 1, uint(r.w - r.y) / 8 + 1, 1));
+    csNfRects.Store4(e * 16, uint4(uint2(r.xy) * scale, uint2(r.zw + 1) * scale));
+}
+
+[numthreads(1, 1, 1)] void CsCunnyPlan() {
+    uint n0 = nfPlanSize.z, n1 = nfPlanSize.w, e = 0, j = 0;
+    int k = 0, d = 0;
+    uint4 b = csNfBoxIn.Load4(0);
+    if (b.x == 0xffffffff) {
+        for (e = 0; e < 3 + n0 + n1; e++) {
+            csNfArgs.Store3(e * 12, uint3(0, 0, 1));
+            csNfRects.Store4(e * 16, uint4(0, 0, 0, 0));
+        }
+        return;
+    }
+    int2 s1 = int2(nfPlanSize.xy), s2 = s1 * 2;
+    int4 r = int4(int(b.x), int(b.y), int(~b.z), int(~b.w));
+    // the fills: A can change within 6 blocks of a changed block (three passes reading 2 around); each pass 2 wider
+    int4 x3 = NfGrow(r, 6, s1), x2 = NfGrow(x3, 2, s1), x1 = NfGrow(x2, 2, s1);
+    NfPlanEntry(0, x1, 1);
+    NfPlanEntry(1, x2, 1);
+    NfPlanEntry(2, x3, 1);
+    // first stage (1x -> 2x): the 2x2 output of an input pixel can change within the sum of the radii of a changed A
+    for (j = 0; j < n0; j++) d += int(NfPassInfo(j) & 255);
+    int4 u = NfGrow(x3, d, s1);
+    int4 changed = int4(u.xy * 2, u.zw * 2 + 1);       // the 2x pixels that can change
+    for (k = int(n0) - 1; k >= 0; k--) {
+        uint info = NfPassInfo(uint(k));
+        NfPlanEntry(3 + uint(k), u, info >> 8);
+        u = NfGrow(u, int(info & 255), s1);
+    }
+    // second stage (2x -> 4x), the same from the 2x pixels that can change
+    d = 0;
+    for (j = 0; j < n1; j++) d += int(NfPassInfo(n0 + j) & 255);
+    u = NfGrow(changed, d, s2);
+    for (k = int(n1) - 1; k >= 0; k--) {
+        uint info = NfPassInfo(n0 + uint(k));
+        NfPlanEntry(3 + n0 + uint(k), u, info >> 8);
+        u = NfGrow(u, int(info & 255), s2);
+    }
+}
+
+// CS check (RECON_NF_CHECK=1, tests; the 4x size): after the DLL has run the frame again over everything into its own
+// textures, the texels where A, the 2x and the 4x result of the rectangles differ from that, counted (three counts).
+Texture2D<float4> csNfA : register(t0);
+Texture2D<float4> csNfAAll : register(t1);
+Texture2D<float4> csNfMid : register(t2);
+Texture2D<float4> csNfMidAll : register(t3);
+Texture2D<float4> csNfUp : register(t4);
+Texture2D<float4> csNfUpAll : register(t5);
+RWByteAddressBuffer csNfCount : register(u0);
+
+void NfCheckPair(Texture2D<float4> x, Texture2D<float4> y, uint2 id, uint at) {
+    uint w, h, was;
+    x.GetDimensions(w, h);
+    if (id.x < w && id.y < h && any(x.Load(int3(id, 0)) != y.Load(int3(id, 0)))) csNfCount.InterlockedAdd(at, 1, was);
+}
+
+[numthreads(8, 8, 1)] void CsCunnyCheck(uint3 id : SV_DispatchThreadID) {
+    NfCheckPair(csNfA, csNfAAll, id.xy, 0);
+    NfCheckPair(csNfMid, csNfMidAll, id.xy, 4);
+    NfCheckPair(csNfUp, csNfUpAll, id.xy, 8);
+}

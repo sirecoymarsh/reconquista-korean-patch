@@ -12,7 +12,10 @@ https://github.com/funnyplanter/CuNNy/tree/906031bb00c15dd6a6bbbaa21c0eb0b724ca8
 이 게임을 위해 바꾼 것 (2026-12-15)
 빌드 도구는 원본 셰이더에 셰이더 모델 5 의 레지스터 연결과 계산 셰이더 진입점을 붙여 독립된 Direct3D 11
 프로그램에서 쓰게 하고, min16float 를 float 로 쓰며, 8x32 NVL 다음에 4x16 NVL 을 거는 두 단계를 한 파일에 묶습니다.
-「어둠과 모자와 책의 여행자」 화면 개선 모듈의 빌드 도구(shader_build.py)를 옮긴 것으로, 경로·파일 이름·머리만 다릅니다.
+진입점은 DLL 이 주는 사각형 안에서만 패스를 돌립니다(화면에서 바뀐 곳만 다시 돌리기). 파일에는 패스마다 블록 크기와
+둘레를 읽는 범위를 함께 적습니다(머리 CUNNYD12). 셰이더의 셈은 바꾸지 않습니다.
+「어둠과 모자와 책의 여행자」 화면 개선 모듈의 빌드 도구(shader_build.py)를 옮긴 것으로, 경로·파일 이름·머리와
+진입점의 사각형만 다릅니다.
 빌드 도구 build_filter.py 는 GNU GPL 버전 3 이상으로 제공합니다.
 
 다시 짓기: Python 3.10 이상과 Windows SDK(fxc.exe)가 있으면 이 폴더를 쓸 수 있는 곳에 복사한 뒤
@@ -37,9 +40,11 @@ GPU sources and build adapter (build_filter.py), without warranty. The effect is
 Changes for this game, 2026-12-15
 The build adapter provides shader-model 5 register bindings and compute entry points for an independent
 Direct3D 11 host, compiles min16float as float, and packages the two kernels as 8x32 NVL followed by
-4x16 NVL. It is the adapter of the 「어둠과 모자와 책의 여행자」 screen module (shader_build.py) with the
-paths, the file name and the header changed. build_filter.py is made available under GNU GPL version 3
-or later.
+4x16 NVL. Its entry points run each pass only over a rectangle the DLL supplies (to run again only what
+changed on screen), and the file records each pass's block size and read radius (header CUNNYD12). The
+shader arithmetic is unchanged. It is the adapter of the 「어둠과 모자와 책의 여행자」 screen module
+(shader_build.py) with the paths, the file name, the header and the entry-point rectangle changed.
+build_filter.py is made available under GNU GPL version 3 or later.
 To build, copy this folder to a writable place. With Python 3.10+ and the Windows SDK installed, run
     python build_filter.py --out <folder>
 The result is <folder>\native-filter\cunny-nvl.dat. To replace the effect, close the game and copy just

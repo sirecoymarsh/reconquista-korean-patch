@@ -12,9 +12,16 @@ name and the header changed. The two CuNNy NVL sources next to it (funnyplanter/
 Each Magpie //!PASS becomes a standalone cs_5_0 shader: the effect's COMMON part, a small interface (cbuffer b0 = input
 size and texel size, samplers s0 point / s1 linear, the pass's textures as t0.. and u0..), the pass, and an entry point
 with numthreads(64,1,1) where one group covers 8 x 8 input pixels. min16float is compiled as float.
+The entry point runs the pass only over one rectangle (ReconquistaHD 1.4, 12-15: only what changed is run again): t15 is
+a raw buffer with one entry per pass (16 bytes at (pass - 1) * 16: origin x, y and end x, y, exclusive, in the pixels
+the pass writes), group (gx, gy) starts at origin + (gx, gy) * BLOCK_SIZE, and a thread whose pixel is not before the
+end does nothing. Every pixel is computed as in a whole-frame run (the passes read no group memory), so a rectangle
+gives the same bytes there. The file says, per pass, how far around a pixel the pass reads (radius, in its input
+pixels); from that the DLL widens the rectangles.
 
-File layout (little endian): b'CUNNYD11', then two filters (8x32 NVL: 800x600 -> 1600x1200, then 4x16 NVL: -> 3200x2400),
-each: u32 pass count, u32 lanes (textures per bank = channels / 4), then per pass u32 length + DXBC.
+File layout (little endian): b'CUNNYD12', then two filters (8x32 NVL: 800x600 -> 1600x1200, then 4x16 NVL: -> 3200x2400),
+each: u32 pass count, u32 lanes (textures per bank = channels / 4), then per pass u32 BLOCK_SIZE (8, or 16 for the last
+pass that writes the 2x output), u32 radius, u32 length + DXBC. (CUNNYD11, 12-15 first build: no region, no block/radius.)
 
 Needs Python 3.10+ and fxc.exe of the Windows 10/11 SDK. Writes only below --out:
     python build_filter.py --out <folder>        ->  <folder>/native-filter/cunny-nvl.dat
@@ -24,7 +31,7 @@ from pathlib import Path
 import argparse, concurrent.futures, hashlib, os, re, shutil, struct, subprocess
 
 here = Path(__file__).resolve().parent
-MAGIC = b'CUNNYD11'
+MAGIC = b'CUNNYD12'
 preamble = """
 // Standalone D3D11 interface. Each dispatch covers a block of 8 x 8 input pixels.
 cbuffer Extent : register(b0) { uint2 sourceSize; float2 pixelSize; }
@@ -35,6 +42,8 @@ uint2 GetOutputSize(){return sourceSize*2;}
 float2 GetInputPt(){return pixelSize;}
 float2 GetOutputPt(){return pixelSize*.5;}
 uint2 Rmp8x8(uint i){return uint2(i&7,i>>3);}
+// ReconquistaHD: the rectangle each pass runs over (see main at the end)
+ByteAddressBuffer NfRegion : register(t15);
 """
 
 
@@ -68,9 +77,22 @@ def convert(key, out, fxc, env):
         write = names('OUT')
         size = int(re.search('//!BLOCK_SIZE (.*)', part).group(1))
         assert size in [8, 16] and len(write) <= 8 and len(read) <= 9
+        assert (size == 16) == (idx == len(pieces) - 1), (key, idx, size)     # the last pass alone writes the 2x output
+        # how far around its pixel the pass reads: the offsets of its point samples (L*(x, y) / O(t, x, y), in input
+        # pixels), and 1 for the linear sample of the input the last pass adds (between the input pixels next to it)
+        offs = [abs(float(v)) for m in re.finditer(r'\b(?:L\d+\(|O\(\w+, )(-?\d+(?:\.\d+)?), (-?\d+(?:\.\d+)?)\)', part) for v in m.groups()]
+        assert offs and '.Load(' not in part and 'Gather' not in part and 'groupshared' not in part, (key, idx)
+        assert part.count('SampleLevel(') == part.count('SampleLevel(SL, '), (key, idx)
+        radius = max(int(-(-max(offs) // 1)), 1 if 'SampleLevel(SL, ' in part else 0)
+        assert 1 <= radius <= 4, (key, idx, radius)
         interface = ''.join(f'Texture2D<float4> {s} : register(t{i});\n' for i, s in enumerate(read)) + \
             ''.join(f'RWTexture2D<float4> {s} : register(u{i});\n' for i, s in enumerate(write))
-        ending = f'\n[numthreads(64,1,1)] void main(uint3 tid:SV_GroupThreadID,uint3 group:SV_GroupID){{ Pass{idx}(group.xy * {size},tid); }}\n'
+        ending = (f'\n[numthreads(64,1,1)] void main(uint3 tid:SV_GroupThreadID,uint3 group:SV_GroupID){{\n'
+                  f'\tuint4 r = NfRegion.Load4({(idx - 1) * 16});\n'
+                  f'\tuint2 start = r.xy + group.xy * {size};\n'
+                  f'\tuint2 p = start + Rmp8x8(tid.x) * {size // 8};\n'
+                  f'\tif (p.x >= r.z || p.y >= r.w) return;\n'
+                  f'\tPass{idx}(start, tid);\n}}\n')
         h = (copy + preamble + interface + common + part + ending).replace('min16float', 'float')
         target = root / ('pass%d.hlsl' % idx)
         dest = target.with_suffix('.cso')
@@ -82,11 +104,12 @@ def convert(key, out, fxc, env):
                 raise RuntimeError(proc.stdout.decode('cp949', 'replace')[:900])
         blob = dest.read_bytes()
         assert blob[:4] == b'DXBC' and len(blob) < 524288
-        return u(len(blob)) + blob
+        return u(size) + u(radius) + u(len(blob)) + blob
     with concurrent.futures.ThreadPoolExecutor(4) as pool:
         result = list(pool.map(single, range(1, len(pieces))))
     data = u(len(result)) + u(int(key.split('x')[-1]) // 4) + b''.join(result)
-    print(key, len(result), 'passes,', len(data), 'bytes', hashlib.sha256(data).hexdigest()[:16], flush=True)
+    print(key, len(result), 'passes,', len(data), 'bytes', hashlib.sha256(data).hexdigest()[:16], 'block/radius',
+          [struct.unpack_from('<2I', r)[:2] for r in result], flush=True)
     return data
 
 

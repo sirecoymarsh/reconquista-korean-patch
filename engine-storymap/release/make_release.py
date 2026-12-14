@@ -117,7 +117,7 @@ def main():
     # 1.4 6단계 cunny(설계 16.7): 네이티브 효과는 DLL 밖의 바꿔 끼울 수 있는 파일이다. 실행본의 native-filter\cunny-nvl.dat 과 함께
     # 그 소스 전부(고치지 않은 CuNNy NVL 셰이더 둘)·빌드 도구·GPL·LGPL 전문·고지를 native-filter\source 에 싣는다.
     eff = src / 'native-filter' / 'cunny-nvl.dat'
-    assert eff.is_file() and eff.read_bytes()[:8] == b'CUNNYD11', f'네이티브 효과 파일이 없거나 틀림: {eff}'
+    assert eff.is_file() and eff.read_bytes()[:8] == b'CUNNYD12', f'네이티브 효과 파일이 없거나 틀림(CUNNYD12, 12-15 바뀐 칸 둘레만): {eff}'
     files['native-filter\\cunny-nvl.dat'] = eff
     for name, rel in (('CuNNy-8x32-NVL.hlsl', 'CuNNy-8x32-NVL.hlsl'), ('CuNNy-4x16-NVL.hlsl', 'CuNNy-4x16-NVL.hlsl'), ('build_filter.py', 'build_filter.py'),
                       ('GPL-3.0.txt', 'GPL-3.0.txt'), ('LGPL-3.0.txt', 'LICENSE'), ('필터저작권.txt', '필터저작권.txt')):
