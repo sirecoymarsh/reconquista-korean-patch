@@ -32,6 +32,7 @@ static void ToggleQuality(){if(hdPack&&cgApplyFailed){if(!probe)MessageBoxW(Game
  else{want4k=false;native=false;}                                     // 4K → 원본
  if(!SaveQuality(want4k,native))return;
  if(want4k!=cgDesired){cgDesired=want4k;cgPending=cgDesired!=cg4k;cgRetries=0;cgRetryAt=0;}cgNative=native;
+ if(AltWant()!=cg4k)cgPending=true;   // 12-15: without the 묶음, 실시간 업스케일링 shows the 4K layer (the native-title pictures)
  SetWindowTextW(qualityButton,QualityLabel());InvalidateRect(qualityButton,nullptr,FALSE);if(HWND g=Game())InvalidateRect(g,nullptr,FALSE);
  if(logFile){fprintf(logFile,"cg_option quality=%s pending=%d native=%d\n",QualityMode()==2?"4k":QualityMode()==1?"native":"base",int(cgPending),int(NativeShown()));fflush(logFile);}
  if(tell&&!probe)MessageBoxW(Game(),L"리마스터된 애셋을 보려면 고화질 묶음(4K 그림)을 설치해야 합니다.\n지금은 원본으로 돌아갑니다.",L"CG·메뉴 화질",MB_OK|MB_ICONINFORMATION);

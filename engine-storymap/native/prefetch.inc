@@ -135,7 +135,7 @@ static void PrefetchStartupUI(){
 }
 
 static void PrefetchAfter(uint32_t key){
- if(Off(OFF_AHEAD)||flowWarmStage)return;if(!pfTried)PrefetchLoad();
+ if(Off(OFF_AHEAD)||flowWarmStage||!hdPack)return;   // 12-15: no 묶음, nothing to read ahead (RECON_TEST_NOPACK too)if(!pfTried)PrefetchLoad();
  auto it=pfPos.find(key);if(it==pfPos.end())return;
  const auto&at=it->second;int64_t p=-1;bool sure=false;
  for(auto q:at)if(int64_t(q)>pfCursor&&int64_t(q)<=pfCursor+96){p=q;sure=true;break;}

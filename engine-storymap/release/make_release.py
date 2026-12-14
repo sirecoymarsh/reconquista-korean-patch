@@ -35,6 +35,10 @@ TARGETS = [(EXE, ORIG / 'bin' / EXE, 'exe'), ('scenario.arc', ORIG / 'scenario.a
            ('fastdata.arc', ORIG / 'fastdata.arc', 'fastdata'), ('movie\\Recon_OP800_H.mpg', ORIG / 'movie' / 'Recon_OP800_H.mpg', 'movie')]
 UNCHANGED = ['data2.arc', 'slowdata.arc', 'stream.arc', 'voice.arc']
 HD_ITEMS = ['hires-jxl', 'hires-patch', 'hires-sprites.txt', 'prefetch.bin']
+# 1.4 (12-15 사용자): 실시간 업스케일링의 타이틀. 1배 타이틀의 작은 글씨(한 글자 약 11점)는 업스케일러가 획을 지어내므로
+# 그 타이틀 하나만 고화질 묶음과 같은 4K 파일을 본패치의 native-title 에 싣는다(DLL: 묶음이 없으면 이 폴더의 그림만 4K 판을
+# 갖고, 실시간 업스케일링은 4K 판을 보여 준다. 묶음이 있으면 아무것도 바뀌지 않는다). 세 장(메뉴 칸만 다름) 가운데 c1e942c6.
+NATIVE_TITLE = ['c1e942c6']
 
 
 def sha(p):
@@ -124,6 +128,11 @@ def main():
         assert (NF_VENDOR / rel).is_file(), rel
         files['native-filter\\source\\' + name] = NF_VENDOR / rel
     man['native_filter'] = {'bytes': eff.stat().st_size, 'sha256': sha(eff)}
+    for key in NATIVE_TITLE:
+        t = src / 'hires-jxl' / f'{key}.jxl'
+        assert t.is_file(), f'실시간 업스케일링 타이틀의 4K 파일이 없음: {t}'
+        files[f'native-title\\{key}.jxl'] = t
+    man['native_title'] = {key: {'bytes': (src / 'hires-jxl' / f'{key}.jxl').stat().st_size, 'sha256': sha(src / 'hires-jxl' / f'{key}.jxl')} for key in NATIVE_TITLE}
     font_license = ('Reconquista KR / Reconquista KR Serif 글꼴은 Adobe 의 Source Han Sans · Source Han Serif 를 고친 것입니다.\n'
                     'Copyright 2014-2021 Adobe (http://www.adobe.com/), with Reserved Font Name \'Source\'.\n'
                     'Copyright 2017-2024 Adobe (http://www.adobe.com/), with Reserved Font Name \'Source\'.\n\n').encode('utf-8') + FONT_LICENSE.read_bytes()
@@ -297,7 +306,7 @@ if exist "%BK%\\applied.left" move /y "%BK%\\applied.left" "%BK%\\applied.txt" >
 
 echo [2/2] 패치가 더한 파일을 지우는 중...
 for %%F in (ReconquistaHD.dll storymap.bin hires-sprites.txt prefetch.bin hires-runtime.log storymap-read.bin storymap-read.tmp storymap-defer.off storymap-se-mute.flag review-unlock.enabled chronicle-look.ini cg-quality.ini cg-quality.ini.new) do if exist "%%F" del /q "%%F"
-for %%D in (storymap storymap-seeds chronicle-new native-filter hires hires-jxl hires-patch licenses) do if exist "%%D" rd /s /q "%%D"
+for %%D in (storymap storymap-seeds chronicle-new native-filter native-title hires hires-jxl hires-patch licenses) do if exist "%%D" rd /s /q "%%D"
 for %%F in (ReconquistaKR.otf ReconquistaKRLarge.otf ReconquistaKRSerif.otf ReconquistaKRSerifLarge.otf LICENSE.txt) do if exist "font\\%%F" del /q "font\\%%F"
 rd "font" 2>nul
 for /d %%D in (savedata-review-*) do rd /s /q "%%D"
@@ -373,6 +382,8 @@ exit /b 1
     「실시간 업스케일링」(원래 그림을 공개 업스케일러 CuNNy 로 4배 키움, native-filter 폴더의 효과 파일),
     「리마스터된 애셋」(고화질 묶음의 4K 그림).
     효과 파일이 없거나 그래픽 카드가 쓰지 못하면 「실시간 업스케일링」은 선형으로 키운 그림(1.3 의 네이티브)입니다.
+    고화질 묶음 없이 「실시간 업스케일링」을 쓰면, 타이틀 화면은 작은 글씨가 업스케일러로는 읽히지 않아
+    다시 그린 4K 그림(native-title 폴더)을 씁니다.
   - 이야기 흐름: M 키(또는 F11, 대화창의 「흐름(M)」 단추, 설정 화면의 「이야기 흐름」 단추).
     날짜·갈래별 장 지도, 대사 찾기, 읽은 곳 표시. 진행한 만큼 열립니다.
     「이 대사부터 다시보기」는 그 장을 회상처럼 보여 주고 그 장이 끝나면(또는 Esc) 원래 자리로

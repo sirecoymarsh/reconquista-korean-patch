@@ -87,10 +87,22 @@ static uint64_t Fingerprint(Bitmap*b){static const bool crc=[]{int r[4];__cpuid(
 #include "cg_keys.inc"
 #include "ui_keys.inc"
 static bool hdPack=false;   // the 4K pictures are installed (the release's 고화질 묶음: hires or hires-jxl beside the DLL)
+// RECON_TEST_NOPACK=1 (tests): as if the 묶음 were not there (hdPack false, its files and prefetch.bin not read); native-title still is.
+static bool testNoPack=GetEnvironmentVariableW(L"RECON_TEST_NOPACK",nullptr,0)>0;
 // cgNative (12-10): 네이티브 chosen — the 1x pictures scaled linearly at Present (GpuPresentFrame) while 원본 pictures are
 // shown (no 4K swapped in); cg-quality.ini cg_native. NativeShown: what Present does now.
 static bool cgNative=false;
 static bool cg4k=true,cgDesired=true,cgPending=false,cgApplyFailed=false;static bool NativeShown(){return cgNative&&!(hdPack&&cg4k)&&!Off(OFF_NATIVE);}static unsigned cgRetries=0;static ULONGLONG cgRetryAt=0;static void QualityStatus();static int decoding=0;static uint64_t revisionClock=0;
+// 12-15 (사용자 「실시간 업스케일링은 원래 4K가 없는 상황에서 보여줄려고 만든 것」, 「패치에 저거 하나 넣는거 정도는 상관없겠지」):
+// the title's small text under the logo (about 11 px a letter at 1x) comes out of the upscaler with made-up strokes, and
+// no scaler can read it back. The 본패치 ships that title's 4K picture in native-title\<key>.jxl (the 묶음's own file). Without
+// the 묶음 it is the only picture with a 4K layer, and 실시간 업스케일링 shows the 4K layers (AltWant): the title is 4K and the
+// rest the 1x pictures through the upscaler. cg4k is the layer shown (applied). A per-picture choice cannot work: every
+// shadow a picture is drawn into keeps one shown and one other layer, swapped all together (12-15 test nf-nt-pack).
+// With the 묶음 nothing changes (실시간 업스케일링 is for no 묶음; its native-title pictures are the 묶음's anyway).
+static std::unordered_set<uint32_t> ntKeys;
+static bool NtKey(uint32_t key){return ntKeys.count(key)!=0;}
+static bool AltWant(){return hdPack?cgDesired:(cgNative&&!Off(OFF_NATIVE));}
 static bool IsCG(uint32_t key){return std::binary_search(std::begin(cgKeys),std::end(cgKeys),key)||std::binary_search(std::begin(uiKeys),std::end(uiKeys),key);}
 static void Dirty(Shadow*s,Box r){if(!s||r.w<=0||r.h<=0)return;s->revision=++revisionClock;
  if(s->dirty.w<=0||s->dirty.h<=0)s->dirty=r;else{int x=std::min(s->dirty.x,r.x),y=std::min(s->dirty.y,r.y);s->dirty={x,y,std::max(s->dirty.x+s->dirty.w,r.x+r.w)-x,std::max(s->dirty.y+s->dirty.h,r.y+r.h)-y};}}
@@ -126,8 +138,13 @@ static void Init(){if(initialized)return;initialized=true;CrashlogInstall();perf
  wchar_t reviewPath[MAX_PATH];swprintf_s(reviewPath,L"%s\\review-unlock.enabled",root);reviewEnabled=GetFileAttributesW(reviewPath)!=INVALID_FILE_ATTRIBUTES;
  swprintf_s(path,L"%s\\cg-quality.ini",root);cg4k=GetPrivateProfileIntW(L"graphics",L"cg_4k",1,path)!=0;cgDesired=cg4k;cgNative=GetPrivateProfileIntW(L"graphics",L"cg_native",0,path)!=0;
  for(auto dir:{L"hires-jxl",L"hires"}){swprintf_s(path,L"%s\\%s\\*",root,dir);WIN32_FIND_DATAW fd{};HANDLE h=FindFirstFileW(path,&fd);if(h==INVALID_HANDLE_VALUE)continue;do{if(!(fd.dwFileAttributes&FILE_ATTRIBUTE_DIRECTORY)){hdPack=true;break;}}while(FindNextFileW(h,&fd));FindClose(h);if(hdPack)break;}
+ if(testNoPack)hdPack=false;
+ {swprintf_s(path,L"%s\\native-title\\*.jxl",root);WIN32_FIND_DATAW fd{};HANDLE h=FindFirstFileW(path,&fd);if(h!=INVALID_HANDLE_VALUE){do{wchar_t*end=nullptr;unsigned long k=wcstoul(fd.cFileName,&end,16);
+  if(!(fd.dwFileAttributes&FILE_ATTRIBUTE_DIRECTORY)&&end==fd.cFileName+8&&!_wcsicmp(end,L".jxl"))ntKeys.insert(uint32_t(k));}while(FindNextFileW(h,&fd));FindClose(h);}}
+ if(!hdPack)cg4k=AltWant();
  GpuInit();DeferInit();PrefetchStartupUI();
- if(logFile){fprintf(logFile,"Reconquista HD v1-turbo logical=800x600 backing=3200x2400 dpi_aware=%d gpu=%d\n",IsProcessDPIAware(),int(gpuOn));fflush(logFile);}LoadfixLog();}
+ if(logFile){fprintf(logFile,"Reconquista HD v1-turbo logical=800x600 backing=3200x2400 dpi_aware=%d gpu=%d\n",IsProcessDPIAware(),int(gpuOn));fflush(logFile);}
+ if(logFile&&(!ntKeys.empty()||testNoPack)){fprintf(logFile,"native_title files=%zu layer4k=%d pack=%d no_pack_test=%d\n",ntKeys.size(),int(cg4k),int(hdPack),int(testNoPack));fflush(logFile);}LoadfixLog();}
 static Box Clip(Bitmap* b,Box r){int ex=std::min(b->w,r.x+std::max(0,r.w)),ey=std::min(b->h,r.y+std::max(0,r.h));r.x=std::max(0,r.x);r.y=std::max(0,r.y);r.w=std::max(0,ex-r.x);r.h=std::max(0,ey-r.y);return r;}
 static bool Valid(Bitmap* b){return b&&b->pixels&&b->w>0&&b->h>0&&b->w<=8192&&b->h<=8192&&b->pitch>0&&uint64_t(b->w)*b->h<16000000;}
 // 12-10: every picture the engine holds is on its list (head 0x56a6ac, linked by next; both of its frees unlink first).
@@ -470,6 +487,8 @@ static bool LoadHD(Bitmap* b,const char* name,uint64_t fp){if(flowWarmStage==2||
  if(b->format&&sm==spriteMasks.end()&&!std::binary_search(std::begin(uiGrayKeys),std::end(uiGrayKeys),key))return false;if(missing.count(key)||!wic)return false;
  uint32_t file=patch?patch->base:art;wchar_t path[MAX_PATH],jpath[MAX_PATH],ppath[MAX_PATH]{},pjpath[MAX_PATH]{};swprintf_s(path,L"%s\\hires\\%08x.png",root,file);swprintf_s(jpath,L"%s\\hires-jxl\\%08x.jxl",root,file);bool png=false,jx=JxlCurrent(file,jpath,path,png,false);
  bool ppng=false,pjx=false;if(patch){swprintf_s(ppath,L"%s\\hires-patch\\%08x.png",root,key);swprintf_s(pjpath,L"%s\\hires-patch\\%08x.jxl",root,key);pjx=JxlCurrent(key,pjpath,ppath,ppng,true);}
+ if(testNoPack){png=jx=ppng=pjx=false;}
+ if(!png&&!jx&&!patch&&art==key&&NtKey(key)&&!JxlIsSkipped(key)){swprintf_s(jpath,L"%s\\native-title\\%08x.jxl",root,key);jx=GetFileAttributesW(jpath)!=INVALID_FILE_ATTRIBUTES;}
  if((!png&&!jx)||(patch&&!ppng&&!pjx)){missing.insert(key);return false;}
  Timing timer(pDecode);LONGLONG lt0=Now();int w=b->w*4,h=b->h*4;PrefetchClaim(key);PrefetchDrain();bool selectable=IsCG(key)&&!Off(OFF_ALT);
  struct DecodeScope{DecodeScope(){decoding++;}~DecodeScope(){decoding--;}} decodeScope;
@@ -512,7 +531,7 @@ static bool LoadHD(Bitmap* b,const char* name,uint64_t fp){if(flowWarmStage==2||
  if(logFile){if(patch)fprintf(logFile,"asset %08x %dx%d -> %dx%d patch_on=%08x\n",key,b->w,b->h,w,h,patch->base);else if(art!=key)fprintf(logFile,"asset %08x %dx%d -> %dx%d file=%08x\n",key,b->w,b->h,w,h,art);
   else fprintf(logFile,"asset %08x %dx%d -> %dx%d\n",key,b->w,b->h,w,h);LogFlush();}return true;}
 
-static void ApplyCG(){if(!cgPending||flowWarmStage)return;JoinAll();SettleAll();auto t=Now();unsigned changed=0;if(cgDesired!=cg4k){for(auto&a:shadows){auto*s=a.second.get();if(!HasAlt(s))continue;if(gpuOn){std::swap(s->gMain,s->gAlt);}else{s->pixels.swap(s->alternate);s->b.pixels=s->pixels.data();}Dirty(s,{0,0,s->b.w/4,s->b.h/4});changed++;}cg4k=cgDesired;}cgPending=false;QualityStatus();InvalidateRect(game,nullptr,FALSE);if(logFile){fprintf(logFile,"cg_apply quality=%s source_count=%u failed=%d pending=0 ms=%.3f\n",cg4k?"4k":"base",changed,cgApplyFailed,Ms(t));fflush(logFile);}}
+static void ApplyCG(){if(!cgPending||flowWarmStage)return;JoinAll();SettleAll();auto t=Now();unsigned changed=0;bool want=AltWant();if(want!=cg4k){for(auto&a:shadows){auto*s=a.second.get();if(!HasAlt(s))continue;if(gpuOn){std::swap(s->gMain,s->gAlt);}else{s->pixels.swap(s->alternate);s->b.pixels=s->pixels.data();}Dirty(s,{0,0,s->b.w/4,s->b.h/4});changed++;}cg4k=want;}cgPending=false;QualityStatus();InvalidateRect(game,nullptr,FALSE);if(logFile){fprintf(logFile,"cg_apply quality=%s source_count=%u failed=%d pending=0 ms=%.3f pack=%d\n",cg4k?"4k":"base",changed,cgApplyFailed,Ms(t),int(hdPack));fflush(logFile);}}
 
 // ------------------------------------------------------------------------------------------------ fast-jump stub pool (flowWarmStage == 2)
 using LoadFn=Bitmap*(__cdecl*)(const char*);static LoadFn oldLoad,oldLoadDirect;
