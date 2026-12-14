@@ -6,7 +6,7 @@
 // MCIWndCreateA 는 VFWAPIV = __cdecl(호출한 쪽이 스택을 치움 — 엔진도 부른 뒤 add esp,0x10). WINAPI 로 두면 스택이 16바이트 어긋난다(11-22 첫 빌드 결함).
 static HWND (__cdecl* oldMciCreate)(HWND,HINSTANCE,DWORD,LPCSTR)=nullptr;
 static HWND movieWnd=nullptr;struct MovieBox{int x,y,w,h;};static MovieBox movieLogical{0,0,800,600};static View movieView{-1,-1,-1,-1};
-static bool IsMovieWindow(HWND h){char c[32]{};HWND g=Game();return h&&g&&GetParent(h)==g&&GetClassNameA(h,c,32)&&!_stricmp(c,"MCIWndClass");}
+static bool IsMovieWindow(HWND h){char c[32]{};HWND g=Game();return h&&g&&GetParent(h)==g&&GetClassNameA(h,c,32)&&(!_stricmp(c,"MCIWndClass")||!strcmp(c,"ReconMovieWnd"));}   // 1.4 mfmovie.inc 의 창도
 static BOOL FitMovie(bool force=false){HWND g=Game();if(!movieWnd||!g||!IsWindow(movieWnd)){movieWnd=nullptr;return FALSE;}auto v=Viewport(g);
  if(!force&&v.x==movieView.x&&v.y==movieView.y&&v.w==movieView.w&&v.h==movieView.h)return TRUE;movieView=v;
  int x=v.x+MulDiv(movieLogical.x,v.w,800),y=v.y+MulDiv(movieLogical.y,v.h,600),w=MulDiv(movieLogical.w,v.w,800),h=MulDiv(movieLogical.h,v.h,600);
@@ -14,7 +14,10 @@ static BOOL FitMovie(bool force=false){HWND g=Game();if(!movieWnd||!g||!IsWindow
  if(logFile){fprintf(logFile,"movie_fit logical=%d,%d,%d,%d physical=%d,%d,%d,%d ok=%d\n",movieLogical.x,movieLogical.y,movieLogical.w,movieLogical.h,x,y,w,h,ok);fflush(logFile);}return ok;}
 static BOOL WINAPI MovieMove(HWND h,int x,int y,int w,int ht,BOOL repaint){
  if(IsMovieWindow(h)){movieWnd=h;movieLogical={x,y,w,ht};return FitMovie(true);}return MoveWindow(h,x,y,w,ht,repaint);}
+static HWND MfCreate(HWND parent,HINSTANCE inst,DWORD style,const char*file);static const char* MovieFileArg(void**ra);   // 1.4 mfmovie.inc
 static HWND __cdecl MovieCreate(HWND parent,HINSTANCE inst,DWORD style,LPCSTR file){
  if(flowFast.value){if(logFile){fprintf(logFile,"movie_skipped_in_jump fast=%d\n",flowFast.value);fflush(logFile);}return nullptr;}
+ if(HWND m=MfCreate(parent,inst,style,MovieFileArg((void**)_AddressOfReturnAddress()))){movieWnd=m;SetWindowPos(m,HWND_TOP,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);   // movie-hd\<이름>.mp4 를 MF 로
+  if(logFile){fprintf(logFile,"movie_create hwnd=%p style=%08lx mf=1\n",m,(unsigned long)style);fflush(logFile);}return m;}
  HWND h=oldMciCreate?oldMciCreate(parent,inst,style,file):nullptr;if(h){movieWnd=h;SetWindowPos(h,HWND_TOP,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);}
  if(logFile){fprintf(logFile,"movie_create hwnd=%p style=%08lx\n",h,(unsigned long)style);fflush(logFile);}return h;}

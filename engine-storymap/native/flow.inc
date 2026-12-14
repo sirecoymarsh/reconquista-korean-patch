@@ -938,7 +938,7 @@ static void OpenFlowChart(){Init();LONGLONG topen=Now();FCLog("open_request");if
  fcOpen=false;ShowSearch(false);fcComposing=false;if(enableIme)enableIme(game,oldIme);if(fcReturnWait){fcReturnWait=false;FCReplayReturn("map",FC_IN_WAIT);}if(!fcCover)ShowWindow(fcWindow,SW_HIDE);ReleaseCapture();FCDrainInput();SetFocus(game);InvalidateRect(game,nullptr,FALSE);FCFree(fcSceneShot);FCReadSave();if(fcLoading)*(int*)0x49467c=1;FCLog(fcLoading?"closed_jump":fcCover?"closed_cover":"closed_resume");if(quit)PostQuitMessage((int)msg.wParam);}
 
 static WNDPROC fcPreviousProc=nullptr;
-static LRESULT CALLBACK FCGameProc(HWND h,UINT m,WPARAM w,LPARAM l){
+static LRESULT CALLBACK FCGameProc(HWND h,UINT m,WPARAM w,LPARAM l){MovieTraceParent(m,w,l);
  if(m==WM_SETTEXT)return GameTitleText(h);
  if(m==WM_FCREOPEN){if(!fcOpen){fcCover=false;KillTimer(fcWindow,FC_COVER_TIMER);fcCoverText.clear();fcReplay=false;fcReplayStage=0;FCLog("replay_reopen");OpenFlowChart();}return 0;}
  if(fcCover&&!fcOpen&&((m>=WM_KEYFIRST&&m<=WM_KEYLAST)||(m>=WM_MOUSEFIRST&&m<=WM_MOUSELAST)))return 0;
