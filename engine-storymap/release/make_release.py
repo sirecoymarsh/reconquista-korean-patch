@@ -25,6 +25,7 @@ import make_runtime as M  # noqa: E402
 ORIG = Path(r'P:\AI\Codex\projects\migrated-from-c\onedrive-chatgpt\레콘퀴스타\research\disc')   # 디스크 원본 그대로
 XDELTA = Path(r'P:\AI\demonbane-ps2-kr\release\pkg\tools\xdelta3.exe')                         # 3.2.0, Apache-2.0
 JXL_SRC = Path(r'P:\AI\Codex\projects\reconquista_flowchart_20261024\build\src-libjxl\libjxl')   # the DLL's libjxl source (its licenses)
+NF_VENDOR = PROJ / 'native' / 'vendor' / 'cunny'   # 1.4 cunny: 네이티브 효과의 고치지 않은 원본 셰이더·빌드 도구·사용 허가서·고지(GPL 3 이상)
 FONT_LICENSE = Path(r'P:\AI\Codex\projects\migrated-from-c\onedrive-chatgpt\레콘퀴스타\builds\body-ui-20261023-v16-ui-rest\font\LICENSE.txt')
 EXE = 'レコンキスタ.exe'
 REG = 'ReconquistaKR'
@@ -113,6 +114,16 @@ def main():
            'licenses\\highway-LICENSE-BSD3.txt': JXL_SRC / 'third_party' / 'highway' / 'LICENSE-BSD3',
            'licenses\\skcms-LICENSE.txt': JXL_SRC / 'third_party' / 'skcms' / 'LICENSE'}
     files.update(lic)
+    # 1.4 6단계 cunny(설계 16.7): 네이티브 효과는 DLL 밖의 바꿔 끼울 수 있는 파일이다. 실행본의 native-filter\cunny-nvl.dat 과 함께
+    # 그 소스 전부(고치지 않은 CuNNy NVL 셰이더 둘)·빌드 도구·GPL·LGPL 전문·고지를 native-filter\source 에 싣는다.
+    eff = src / 'native-filter' / 'cunny-nvl.dat'
+    assert eff.is_file() and eff.read_bytes()[:8] == b'CUNNYD11', f'네이티브 효과 파일이 없거나 틀림: {eff}'
+    files['native-filter\\cunny-nvl.dat'] = eff
+    for name, rel in (('CuNNy-8x32-NVL.hlsl', 'CuNNy-8x32-NVL.hlsl'), ('CuNNy-4x16-NVL.hlsl', 'CuNNy-4x16-NVL.hlsl'), ('build_filter.py', 'build_filter.py'),
+                      ('GPL-3.0.txt', 'GPL-3.0.txt'), ('LGPL-3.0.txt', 'LICENSE'), ('필터저작권.txt', '필터저작권.txt')):
+        assert (NF_VENDOR / rel).is_file(), rel
+        files['native-filter\\source\\' + name] = NF_VENDOR / rel
+    man['native_filter'] = {'bytes': eff.stat().st_size, 'sha256': sha(eff)}
     font_license = ('Reconquista KR / Reconquista KR Serif 글꼴은 Adobe 의 Source Han Sans · Source Han Serif 를 고친 것입니다.\n'
                     'Copyright 2014-2021 Adobe (http://www.adobe.com/), with Reserved Font Name \'Source\'.\n'
                     'Copyright 2017-2024 Adobe (http://www.adobe.com/), with Reserved Font Name \'Source\'.\n\n').encode('utf-8') + FONT_LICENSE.read_bytes()
@@ -286,7 +297,7 @@ if exist "%BK%\\applied.left" move /y "%BK%\\applied.left" "%BK%\\applied.txt" >
 
 echo [2/2] 패치가 더한 파일을 지우는 중...
 for %%F in (ReconquistaHD.dll storymap.bin hires-sprites.txt prefetch.bin hires-runtime.log storymap-read.bin storymap-read.tmp storymap-defer.off storymap-se-mute.flag review-unlock.enabled chronicle-look.ini cg-quality.ini cg-quality.ini.new) do if exist "%%F" del /q "%%F"
-for %%D in (storymap storymap-seeds chronicle-new hires hires-jxl hires-patch licenses) do if exist "%%D" rd /s /q "%%D"
+for %%D in (storymap storymap-seeds chronicle-new native-filter hires hires-jxl hires-patch licenses) do if exist "%%D" rd /s /q "%%D"
 for %%F in (ReconquistaKR.otf ReconquistaKRLarge.otf ReconquistaKRSerif.otf ReconquistaKRSerifLarge.otf LICENSE.txt) do if exist "font\\%%F" del /q "font\\%%F"
 rd "font" 2>nul
 for /d %%D in (savedata-review-*) do rd /s /q "%%D"
@@ -359,6 +370,8 @@ exit /b 1
 ■ 한국어판에서 더한 것
   - 고해상도: 4K 모니터까지 화면을 키우고 대사 글자를 4배로 또렷하게 그립니다.
     설정 화면의 「CG·메뉴」 단추로 4K 그림과 원래 그림을 바꿉니다.
+    같은 단추의 「네이티브」는 원래 그림을 공개 업스케일러 CuNNy 로 4배 키워 보여 줍니다(native-filter 폴더의 효과 파일).
+    효과 파일이 없거나 그래픽 카드가 쓰지 못하면 선형으로 키운 그림(1.3 의 네이티브)입니다.
   - 이야기 흐름: M 키(또는 F11, 대화창의 「흐름(M)」 단추, 설정 화면의 「이야기 흐름」 단추).
     날짜·갈래별 장 지도, 대사 찾기, 읽은 곳 표시. 진행한 만큼 열립니다.
     「이 대사부터 다시보기」는 그 장을 회상처럼 보여 주고 그 장이 끝나면(또는 Esc) 원래 자리로
@@ -383,6 +396,9 @@ exit /b 1
 ■ 함께 넣은 공개 소프트웨어
   - Reconquista KR 글꼴(Source Han Sans · Source Han Serif 를 고친 것): SIL Open Font License 1.1 (font\\LICENSE.txt)
   - libjxl · brotli · highway · skcms: 각 라이선스(licenses 폴더)
+  - CuNNy NVL(funnyplanter 와 기여자들): GNU GPL 버전 3 이상. 「네이티브」 효과 native-filter\\cunny-nvl.dat 은
+    DLL 과 따로인 바꿔 끼울 수 있는 파일이며, 고치지 않은 원본 셰이더·빌드 도구·사용 허가서 전문·고지를
+    native-filter\\source 에 함께 넣었습니다(필터저작권.txt).
   - xdelta3: Apache License 2.0 (KoreanPatch\\tools)
 
 ■ 만든 사람

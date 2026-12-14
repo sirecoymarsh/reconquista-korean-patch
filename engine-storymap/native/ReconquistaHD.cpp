@@ -55,8 +55,11 @@ static const int SIGN_X=637,SIGN_Y=440,SIGN_W=106,SIGN_H=16;
 // bookkeeping Free does, and Join no longer checks its picture is still in the engine's list).
 enum {OFF_CRC=1,OFF_POOL=2,OFF_TRASH=4,OFF_BLANK=8,OFF_REUSE=16,OFF_PAR=32,OFF_ASYNC=64,OFF_DEFER=128,OFF_ALT=256,OFF_AHEAD=512,OFF_COVER=1024,OFF_SPARSE=2048,OFF_GPU=4096,
       OFF_VIEWHOLD=1u<<13,OFF_LOSSFIX=1u<<14,OFF_CARDLINES=1u<<15,OFF_CANCELFREE=1u<<16,OFF_PLATE4K=1u<<17,OFF_RECYCLEFLUSH=1u<<18,OFF_REDRAWLOST=1u<<19,OFF_ICONCOLOR=1u<<20,OFF_STAGE2UI=1u<<21,OFF_BACKLOGNAME=1u<<22,OFF_BACKLOGEXACT=1u<<23,OFF_NATIVE=1u<<24,OFF_FREEALL=1u<<25,OFF_SEEDJUMP=1u<<26,OFF_D2DBACKLOG=1u<<27,OFF_DWRITETEXT=1u<<28,OFF_MFMOVIE=1u<<29,OFF_LOADFIX=1u<<30};
+// 1.4 6단계(설계 16절): cunny — 네이티브를 CuNNy NVL 업스케일러로(native_filter.inc). 끄면 12-10 의 선형 네이티브. 32비트의 마지막 칸이다:
+// 다음 스위치부터는 mask 를 넓혀야 한다.
+static constexpr unsigned OFF_CUNNY=1u<<31;
 static bool Off(unsigned f){static const unsigned mask=[]{wchar_t v[1024]{};unsigned m=0;DWORD n=GetEnvironmentVariableW(L"RECON_OFF",v,1024);if(n>0&&n<1024){const wchar_t*names[]={L"crc",L"pool",L"trash",L"blank",L"reuse",L"par",L"async",L"defer",L"alt",L"ahead",L"cover",L"sparse",L"gpu",
-   L"viewhold",L"lossfix",L"cardlines",L"cancelfree",L"plate4k",L"recycleflush",L"redrawlost",L"iconcolor",L"stage2ui",L"backlogname",L"backlogexact",L"native",L"freeall",L"seedjump",L"d2dbacklog",L"dwritetext",L"mfmovie",L"loadfix"};
+   L"viewhold",L"lossfix",L"cardlines",L"cancelfree",L"plate4k",L"recycleflush",L"redrawlost",L"iconcolor",L"stage2ui",L"backlogname",L"backlogexact",L"native",L"freeall",L"seedjump",L"d2dbacklog",L"dwritetext",L"mfmovie",L"loadfix",L"cunny"};
   wchar_t*ctx=nullptr;for(wchar_t*t=wcstok_s(v,L", ;\t",&ctx);t;t=wcstok_s(nullptr,L", ;\t",&ctx))for(unsigned i=0;i<std::size(names);i++)if(!wcscmp(t,names[i]))m|=1u<<i;}return m;}();return (mask&f)!=0;}   // 1.4(14.8): 낱말 단위(쉼표·빈칸·세미콜론) — 예전 wcsstr 는 sparse 가 par 까지 껐다
 static FILE* logFile=nullptr;static LARGE_INTEGER freq{};
 static bool perf=false,probe=false,hitch=false;

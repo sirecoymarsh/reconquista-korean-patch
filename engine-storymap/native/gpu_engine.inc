@@ -864,13 +864,20 @@ static bool GpuNativeBlocks(const GpuTex& srcTex) {
     return true;
 }
 
+#include "native_filter.inc"
+
 // native (12-10): 네이티브 — the picture scaled from its 1x pixels linearly (PsPresentNative) instead of the 4x page's
 // Fant; only while the window is at least the 1x size (smaller, both are the same Fant).
+// 1.4 cunny: with the upscaler there (native_filter.inc), 네이티브 is its merged 4x page, shown with PS 7 as 4K is;
+// without it (or RECON_OFF=cunny) linear as above.
 static bool GpuPresentFrame(HWND hwnd, int x, int y, int w, int h, int sx, int sy, int sw, int sh, const GpuTex& srcTex, bool native = false) {
     if (!gpuOn || !srcTex.Valid() || !GpuSyncCanvas(hwnd)) return false;
     GpuFlush();
     LONGLONG t0 = Now();
-    bool useNative = native && w >= sw && h >= sh && GpuNativeBlocks(srcTex);
+    bool wantNative = native && w >= sw && h >= sh;
+    const GpuTex* merged = wantNative ? NfMerged(srcTex) : nullptr;
+    const GpuTex& shown = merged ? *merged : srcTex;
+    bool useNative = wantNative && !merged && GpuNativeBlocks(srcTex);
     ID3D11ShaderResourceView* nulls[4]{}; gpuCtx->PSSetShaderResources(0, 4, nulls);
     ID3D11RenderTargetView* rtv = gpuBackRtv.Get();
     gpuCtx->OMSetRenderTargets(1, &rtv, nullptr);
@@ -888,7 +895,7 @@ static bool GpuPresentFrame(HWND hwnd, int x, int y, int w, int h, int sx, int s
         *(GpuPresentCB*)ms.pData = {
             { float(sx * 4), float(sy * 4), float(sw * 4), float(sh * 4) },
             { float(x), float(y), float(w), float(h) },
-            { float(srcTex.w), float(srcTex.h), 1.0f / float(srcTex.w), 1.0f / float(srcTex.h) }
+            { float(shown.w), float(shown.h), 1.0f / float(shown.w), 1.0f / float(shown.h) }
         };
         gpuCtx->Unmap(gpuPrCB.Get(), 0);
     }
@@ -908,7 +915,7 @@ static bool GpuPresentFrame(HWND hwnd, int x, int y, int w, int h, int sx, int s
     gpuCtx->PSSetShader(useNative ? gpuPsPresentNative.Get() : gpuPsPresent.Get(), nullptr, 0);
     ID3D11Buffer* psCbs[3] = { gpuVsCB.Get(), gpuTfCB.Get(), gpuPrCB.Get() }; gpuCtx->PSSetConstantBuffers(0, 3, psCbs);
     ID3D11SamplerState* samps[2] = { gpuSampPoint.Get(), gpuSampLinear.Get() }; gpuCtx->PSSetSamplers(0, 2, samps);
-    ID3D11ShaderResourceView* srvs[4] = { srcTex.srv.Get(), nullptr, nullptr, useNative ? gpuNativeBlocks.srv.Get() : nullptr };
+    ID3D11ShaderResourceView* srvs[4] = { shown.srv.Get(), nullptr, nullptr, useNative ? gpuNativeBlocks.srv.Get() : nullptr };
     gpuCtx->PSSetShaderResources(0, 4, srvs);
     gpuCtx->OMSetBlendState(gpuBsOpaque.Get(), nullptr, 0xFFFFFFFFu);
     gpuCtx->DrawInstanced(4, 1, 0, 0);
@@ -935,6 +942,8 @@ static bool GpuPresentFrame(HWND hwnd, int x, int y, int w, int h, int sx, int s
     static long presentsOk = 0;
     if (testLossAt > 0 && SUCCEEDED(hr) && ++presentsOk >= testLossAt) hr = DXGI_ERROR_DEVICE_REMOVED;
     if (perf && logFile) { fprintf(logFile, "perf_scale full=0 dirty=0,0,%d,%d ms=%.3f revision=0 gpu=1\n", w, h, Ms(t0)); }
+    static const bool nfTraceLog = GetEnvironmentVariableW(L"RECON_NF_TRACE", nullptr, 0) > 0;   // 1.4 cunny tests (T5)
+    if (nfTraceLog && wantNative && logFile) fprintf(logFile, "native_present seq=%llu cunny=%d ms=%.3f\n", nfSeq, int(merged != nullptr), Ms(t0));
     if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET) {
         gpuOn = false;
         gpuLostPending = true;
@@ -954,15 +963,20 @@ static void GpuDropAfterLoss() {
     gpuBackRtv.Reset();
     gpuSwap.Reset();
     gpuNativeBlocks.Reset();
+    NfRelease();   // 1.4 cunny: its textures go too; GDI from here (gpuOn stays off)
     if (gpuCanvas) { if (IsWindow(gpuCanvas)) DestroyWindow(gpuCanvas); gpuCanvas = nullptr; }
 }
 
 // Fast GPU downscale + BGRA readback for flow.inc CaptureScene() (~0.4 ms instead of 70 ms GDI StretchDIBits)
 // native (12-10, tests): the picture as 네이티브 presents it (GpuPresentFrame), when dst is at least the 1x size.
-static bool GpuReadbackScaledBGRA(const GpuTex& srcTex, int dstW, int dstH, std::vector<uint8_t>& outBGRA, bool native = false) {
+// 1.4 cunny: that is the upscaler's merged page when it is there; linearOnly (probe) gives linear 네이티브 regardless.
+static bool GpuReadbackScaledBGRA(const GpuTex& srcTex, int dstW, int dstH, std::vector<uint8_t>& outBGRA, bool native = false, bool linearOnly = false) {
     if (!gpuOn || !srcTex.Valid() || dstW <= 0 || dstH <= 0) return false;
     GpuFlush();
-    bool useNative = native && dstW >= srcTex.w / 4 && dstH >= srcTex.h / 4 && GpuNativeBlocks(srcTex);
+    bool wantNative = native && dstW >= srcTex.w / 4 && dstH >= srcTex.h / 4;
+    const GpuTex* merged = wantNative && !linearOnly ? NfMerged(srcTex) : nullptr;
+    const GpuTex& shown = merged ? *merged : srcTex;
+    bool useNative = wantNative && !merged && GpuNativeBlocks(srcTex);
     GpuTex rt = GpuAllocRT(dstW, dstH, DXGI_FORMAT_B8G8R8A8_UNORM);
     if (!rt.Valid()) return false;
     ID3D11ShaderResourceView* nulls[4]{}; gpuCtx->PSSetShaderResources(0, 4, nulls);
@@ -977,9 +991,9 @@ static bool GpuReadbackScaledBGRA(const GpuTex& srcTex, int dstW, int dstH, std:
     }
     if (SUCCEEDED(gpuCtx->Map(gpuPrCB.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &ms))) {
         *(GpuPresentCB*)ms.pData = {
-            { 0, 0, float(srcTex.w), float(srcTex.h) },
+            { 0, 0, float(shown.w), float(shown.h) },
             { 0, 0, float(dstW), float(dstH) },
-            { float(srcTex.w), float(srcTex.h), 1.0f / float(srcTex.w), 1.0f / float(srcTex.h) }
+            { float(shown.w), float(shown.h), 1.0f / float(shown.w), 1.0f / float(shown.h) }
         };
         gpuCtx->Unmap(gpuPrCB.Get(), 0);
     }
@@ -997,7 +1011,7 @@ static bool GpuReadbackScaledBGRA(const GpuTex& srcTex, int dstW, int dstH, std:
     gpuCtx->PSSetShader(useNative ? gpuPsPresentNative.Get() : gpuPsPresent.Get(), nullptr, 0);
     ID3D11Buffer* psCbs[3] = { gpuVsCB.Get(), gpuTfCB.Get(), gpuPrCB.Get() }; gpuCtx->PSSetConstantBuffers(0, 3, psCbs);
     ID3D11SamplerState* samps[2] = { gpuSampPoint.Get(), gpuSampLinear.Get() }; gpuCtx->PSSetSamplers(0, 2, samps);
-    ID3D11ShaderResourceView* srvs[4] = { srcTex.srv.Get(), nullptr, nullptr, useNative ? gpuNativeBlocks.srv.Get() : nullptr };
+    ID3D11ShaderResourceView* srvs[4] = { shown.srv.Get(), nullptr, nullptr, useNative ? gpuNativeBlocks.srv.Get() : nullptr };
     gpuCtx->PSSetShaderResources(0, 4, srvs);
     gpuCtx->OMSetBlendState(gpuBsOpaque.Get(), nullptr, 0xFFFFFFFFu);
     gpuCtx->DrawInstanced(4, 1, 0, 0);

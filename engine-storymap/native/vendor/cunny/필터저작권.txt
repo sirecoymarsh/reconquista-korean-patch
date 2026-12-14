@@ -1,0 +1,47 @@
+네이티브 화질 필터(CuNNy NVL) — 출처와 조건
+
+CuNNy NVL. 원저작자 funnyplanter 와 기여자들.
+https://github.com/funnyplanter/CuNNy/tree/906031bb00c15dd6a6bbbaa21c0eb0b724ca8437/magpie/normal
+고치지 않은 원본 셰이더 두 개(CuNNy-8x32-NVL.hlsl, CuNNy-4x16-NVL.hlsl)가 함께 들어 있습니다.
+각 파일 머리에 GNU GPL 버전 3 이상이라고 적혀 있습니다. 원 프로젝트에는 LGPL 버전 3 사용 허가서(LICENSE)도
+들어 있어 두 전문(GPL-3.0.txt, LGPL-3.0.txt)을 함께 둡니다. 원래의 고지가 그대로 적용됩니다.
+
+선택 사항이며 바꿔 끼울 수 있는 효과 파일 native-filter\cunny-nvl.dat 은 그에 해당하는 GPU 소스 전부와
+빌드 도구(build_filter.py)를 함께 담아, 어떤 보증도 없이 제공합니다. 효과는 ReconquistaHD.dll 안에 들어 있지 않습니다.
+
+이 게임을 위해 바꾼 것 (2026-12-15)
+빌드 도구는 원본 셰이더에 셰이더 모델 5 의 레지스터 연결과 계산 셰이더 진입점을 붙여 독립된 Direct3D 11
+프로그램에서 쓰게 하고, min16float 를 float 로 쓰며, 8x32 NVL 다음에 4x16 NVL 을 거는 두 단계를 한 파일에 묶습니다.
+「어둠과 모자와 책의 여행자」 화면 개선 모듈의 빌드 도구(shader_build.py)를 옮긴 것으로, 경로·파일 이름·머리만 다릅니다.
+빌드 도구 build_filter.py 는 GNU GPL 버전 3 이상으로 제공합니다.
+
+다시 짓기: Python 3.10 이상과 Windows SDK(fxc.exe)가 있으면 이 폴더를 쓸 수 있는 곳에 복사한 뒤
+    python build_filter.py --out <폴더>
+를 실행합니다. 결과는 <폴더>\native-filter\cunny-nvl.dat 입니다. 효과를 바꾸려면 게임을 끄고 그 파일 하나만
+게임 폴더의 native-filter 에 복사합니다. 게임을 하는 데는 빌드 도구가 필요 없습니다.
+셰이더 코드에는 게임 자료나 드라이버가 들어 있지 않습니다.
+효과 파일이 없거나 쓸 수 없으면 「네이티브」는 선형 확대(1.3 까지의 네이티브)로 보입니다.
+
+-----------------------------------------------------------------------------------------------------------
+
+Native picture filter (CuNNy NVL) — source and notices
+
+CuNNy NVL. Upstream author funnyplanter and contributors.
+https://github.com/funnyplanter/CuNNy/tree/906031bb00c15dd6a6bbbaa21c0eb0b724ca8437/magpie/normal
+The two unmodified source shaders (CuNNy-8x32-NVL.hlsl, CuNNy-4x16-NVL.hlsl) accompany this notice. Their
+individual headers specify GPL version 3 or later. The project also includes the LGPL version 3 license.
+Both texts (GPL-3.0.txt, LGPL-3.0.txt) accompany these sources. The original notices apply.
+The optional, replaceable native-filter\cunny-nvl.dat effect is provided with its complete corresponding
+GPU sources and build adapter (build_filter.py), without warranty. The effect is not part of ReconquistaHD.dll.
+
+Changes for this game, 2026-12-15
+The build adapter provides shader-model 5 register bindings and compute entry points for an independent
+Direct3D 11 host, compiles min16float as float, and packages the two kernels as 8x32 NVL followed by
+4x16 NVL. It is the adapter of the 「어둠과 모자와 책의 여행자」 screen module (shader_build.py) with the
+paths, the file name and the header changed. build_filter.py is made available under GNU GPL version 3
+or later.
+To build, copy this folder to a writable place. With Python 3.10+ and the Windows SDK installed, run
+    python build_filter.py --out <folder>
+The result is <folder>\native-filter\cunny-nvl.dat. To replace the effect, close the game and copy just
+that file to the game's native-filter folder. No build tools are needed to play the game. No game data or
+driver is included in the shader code. Without a usable effect file, 네이티브 shows the linear picture.
