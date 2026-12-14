@@ -18,6 +18,8 @@
 // native_filter line in the log says why. RECON_OFF=cunny: none of this runs (linear 네이티브 as before 1.4).
 // RECON_NF_TRACE=1 (tests): per frame the GPU time from timestamps, the changed rectangle and the share of a whole run,
 // read back a few frames later (native_filter frame ...).
+// A slow graphics card (12-15, 올림 07 4절, 사용자 「넣어 줘」): the first frames are timed the same way without the trace; if a
+// whole run takes longer than a 60 Hz frame, the rest of the run is linear 네이티브 (native_filter speed / off reason=slow).
 #include <array>
 #include <memory>
 #include "native_filter_shaders.inc"
@@ -25,6 +27,7 @@
 namespace nf {
 using Microsoft::WRL::ComPtr;
 static constexpr UINT MAX_PASSES = 12, MAX_LANES = 8, RING = 8;
+static constexpr UINT SPEED_SAMPLES = 12;   // frames timed for the slow-card check (each over at least half of the frame)
 static constexpr UINT FILLS = 3, MAX_ENTRIES = FILLS + 2 * MAX_PASSES;   // the dispatches of a frame: three fills, two stages
 static size_t bytes = 0;   // VRAM of the textures below (not in gpuCacheLimit: it is half the budget, the rest is left)
 
@@ -193,6 +196,16 @@ static Microsoft::WRL::ComPtr<ID3D11ComputeShader> nfCsFillPicture, nfCsFillAny,
 static nf::Slot nfSlot[nf::RING];
 static uint64_t nfSeq = 0, nfRan = 0, nfSkipped = 0, nfCheckBad = 0;
 static double nfRanMs = 0, nfSkippedMs = 0, nfRanMax = 0, nfSkippedMax = 0, nfRanWork = 0;
+// The slow-card check (12-15): the first SPEED_SAMPLES frames that run over at least half of the frame are timed with the
+// trace's timestamps (each scaled to a whole run: chain / work + merge). If their median is over nfSlowLimit ms (16: one
+// 60 Hz frame; RTX 5080 about 3.3), the rest of the run is linear 네이티브. Once a run. A sample whose GPU clock changed
+// (disjoint) is dropped, and the median does not mind a few slow first runs while the clocks come up (12.3 ms, then 3.1).
+// RECON_NF_SLOW_MS=<ms> sets the limit (tests; 0: time and log, never go linear). After it, no timing (unless the trace).
+static bool nfTimers = false, nfSpeedDone = false, nfSlow = false;
+static double nfSlowLimit = 16.0, nfSpeedMs[nf::SPEED_SAMPLES]{};
+static UINT nfSpeedN = 0;
+static long long nfSlowUs = 0;
+static bool NfTiming() { return nfTimers && (nfTrace || !nfSpeedDone); }
 
 static void NfTextures(bool keepShaders) {
     nfStage[0].reset(); nfStage[1].reset();
@@ -206,6 +219,7 @@ static void NfTextures(bool keepShaders) {
     nfPsClassify.Reset(); nfPsMerge.Reset();
     nfCsFillPicture.Reset(); nfCsFillAny.Reset(); nfCsDiff.Reset(); nfCsPlan.Reset(); nfCsCheck.Reset();
     for (auto& s : nfSlot) s = {};
+    nfTimers = false;
 }
 // Review rule of 16.5-7: anything that fails leaves linear 네이티브 for the rest of the run, and the log says why once.
 static void NfOff(const char* why, long long value = 0) {
@@ -252,24 +266,29 @@ static bool NfLoad() {
     if (!ok) { NfOff("shaders"); return false; }
     nfCheck = GetEnvironmentVariableW(L"RECON_NF_CHECK", nullptr, 0) > 0;
     nfTrace = nfCheck || GetEnvironmentVariableW(L"RECON_NF_TRACE", nullptr, 0) > 0;
-    if (nfTrace) {
+    {   // the timers: the slow-card check always, the trace when asked
+        wchar_t limit[32]{};
+        if (GetEnvironmentVariableW(L"RECON_NF_SLOW_MS", limit, 32) > 0) nfSlowLimit = std::max(0.0, _wtof(limit));
         const UINT n = nf::FILLS + nfFilter[0].count + nfFilter[1].count;
         D3D11_QUERY_DESC dj{ D3D11_QUERY_TIMESTAMP_DISJOINT, 0 }, ts{ D3D11_QUERY_TIMESTAMP, 0 };
+        nfTimers = true;
         for (auto& s : nfSlot)
-            nfTrace = nfTrace && SUCCEEDED(gpuDev->CreateQuery(&dj, &s.disjoint)) && SUCCEEDED(gpuDev->CreateQuery(&ts, &s.t0))
-                      && SUCCEEDED(gpuDev->CreateQuery(&ts, &s.t1)) && SUCCEEDED(gpuDev->CreateQuery(&ts, &s.t2))
-                      && nf::Staging(16, s.box) && nf::Staging(n * 16, s.rects) && (!nfCheck || nf::Staging(12, s.counts));
+            nfTimers = nfTimers && SUCCEEDED(gpuDev->CreateQuery(&dj, &s.disjoint)) && SUCCEEDED(gpuDev->CreateQuery(&ts, &s.t0))
+                       && SUCCEEDED(gpuDev->CreateQuery(&ts, &s.t1)) && SUCCEEDED(gpuDev->CreateQuery(&ts, &s.t2))
+                       && nf::Staging(16, s.box) && nf::Staging(n * 16, s.rects) && (!nfCheck || nf::Staging(12, s.counts));
     }
+    nfTrace = nfTrace && nfTimers;
     nfCheck = nfCheck && nfTrace;
+    nfSpeedDone = !nfTimers;   // no timers: nothing to decide (the upscaler stays)
     using CrcFn = DWORD(WINAPI*)(DWORD, const void*, ULONG);
     static auto crc = (CrcFn)GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "RtlComputeCrc32");
     if (logFile) {
         UINT r0 = 0, r1 = 0;
         for (UINT i = 0; i < nfFilter[0].count; ++i) r0 += nfFilter[0].radius[i];
         for (UINT i = 0; i < nfFilter[1].count; ++i) r1 += nfFilter[1].radius[i];
-        fprintf(logFile, "native_filter ok file=native-filter\\cunny-nvl.dat bytes=%zu crc32=%08lx passes=%u+%u lanes=%u+%u reach=%u+%u trace=%d check=%d\n",
+        fprintf(logFile, "native_filter ok file=native-filter\\cunny-nvl.dat bytes=%zu crc32=%08lx passes=%u+%u lanes=%u+%u reach=%u+%u trace=%d check=%d timing=%d slow_limit_ms=%.1f\n",
                 bin.size(), crc ? (unsigned long)crc(0, bin.data(), ULONG(bin.size())) : 0ul, nfFilter[0].count, nfFilter[1].count,
-                nfFilter[0].lanes, nfFilter[1].lanes, r0, r1, int(nfTrace), int(nfCheck));
+                nfFilter[0].lanes, nfFilter[1].lanes, r0, r1, int(nfTrace), int(nfCheck), int(nfTimers), nfSlowLimit);
         fflush(logFile);
     }
     nfReady = true;
@@ -413,7 +432,23 @@ static void NfCheck(ID3D11ShaderResourceView* k) {
     NfCompute(nfCsCheck.Get(), pairs, 6, &count, 1, (UINT(nfW) * 4 + 7) / 8, (UINT(nfH) * 4 + 7) / 8, nullptr);
 }
 
-// Trace: a slot's results once the GPU has them (wait: before the slot is used again).
+// The slow-card check's end (SPEED_SAMPLES samples): one native_filter speed line; nfSlow makes NfMerged go linear.
+static void NfSpeedDecide() {
+    double v[nf::SPEED_SAMPLES];
+    std::copy(nfSpeedMs, nfSpeedMs + nf::SPEED_SAMPLES, v);
+    std::sort(v, v + nf::SPEED_SAMPLES);
+    const double median = (v[nf::SPEED_SAMPLES / 2 - 1] + v[nf::SPEED_SAMPLES / 2]) / 2;
+    nfSpeedDone = true;
+    nfSlow = nfSlowLimit > 0 && median > nfSlowLimit;
+    nfSlowUs = (long long)(median * 1000.0 + 0.5);
+    if (logFile) {
+        fprintf(logFile, "native_filter speed samples=%u whole_run_ms=%.3f min=%.3f max=%.3f limit_ms=%.1f slow=%d\n", nf::SPEED_SAMPLES, median,
+                v[0], v[nf::SPEED_SAMPLES - 1], nfSlowLimit, int(nfSlow));
+        fflush(logFile);
+    }
+}
+
+// Timing (the trace, the slow-card check): a slot's results once the GPU has them (wait: before the slot is used again).
 static bool NfReadSlot(nf::Slot& s, bool wait) {
     if (!s.pending) return true;
     auto get = [&](ID3D11Asynchronous* q, void* data, UINT size) {
@@ -448,7 +483,7 @@ static bool NfReadSlot(nf::Slot& s, bool wait) {
     bool good = r > 0 && q > 0 && get(s.t0.Get(), &a, sizeof(a)) > 0 && get(s.t1.Get(), &b, sizeof(b)) > 0 && get(s.t2.Get(), &c, sizeof(c)) > 0
                 && !dj.Disjoint && dj.Frequency;
     s.pending = false;
-    if (!good) { if (logFile) fprintf(logFile, "native_filter frame seq=%llu unread\n", s.seq); return true; }
+    if (!good) { if (logFile && nfTrace) fprintf(logFile, "native_filter frame seq=%llu unread\n", s.seq); return true; }
     // how much of a whole run it was: the input pixels of the 16 CuNNy dispatches over those of the whole frame
     bool ran = true;
     double work = 1.0;
@@ -467,7 +502,11 @@ static bool NfReadSlot(nf::Slot& s, bool wait) {
     if (ran) { nfRan++; nfRanMs += chain; nfRanMax = std::max(nfRanMax, chain); nfRanWork += work; }
     else { nfSkipped++; nfSkippedMs += chain; nfSkippedMax = std::max(nfSkippedMax, chain); }
     if (counts[0] || counts[1] || counts[2]) nfCheckBad++;
-    if (logFile) {
+    if (!nfSpeedDone && ran && work >= 0.5) {
+        nfSpeedMs[nfSpeedN++] = chain / work + merge;
+        if (nfSpeedN == nf::SPEED_SAMPLES) NfSpeedDecide();
+    }
+    if (logFile && nfTrace) {
         char where[48] = "-";
         if (s.full) snprintf(where, sizeof where, "all");
         else if (ran) snprintf(where, sizeof where, "%u,%u,%u,%u", box[0], box[1], ~box[2], ~box[3]);
@@ -492,8 +531,9 @@ static const GpuTex* NfMerged(const GpuTex& page) {
     if (!nfReady || !page.Valid() || page.fmt != DXGI_FORMAT_B8G8R8A8_UNORM || (page.w & 3) || (page.h & 3) || !NfEnsure(page.w / 4, page.h / 4)) return nullptr;
     LONGLONG c0 = Now();
     nf::Slot& slot = nfSlot[nfSeq % nf::RING];
-    if (nfTrace) NfReadSlot(slot, true);
-    bool timed = nfTrace && slot.disjoint != nullptr;
+    if (NfTiming()) NfReadSlot(slot, true);
+    if (nfSlow) { NfOff("slow", nfSlowUs); return nullptr; }   // the slow-card check said so: linear 네이티브 from this frame
+    bool timed = NfTiming() && slot.disjoint != nullptr;
     if (timed) { gpuCtx->Begin(slot.disjoint.Get()); gpuCtx->End(slot.t0.Get()); }
     const int cur = nfKLast ^ 1;
     const bool full = !nfPrev;                 // no frame before (the first, after a resize, a fresh run): everything
@@ -527,7 +567,7 @@ static const GpuTex* NfMerged(const GpuTex& page) {
         slot.pending = true; slot.full = full; slot.seq = nfSeq; slot.w = nfW; slot.h = nfH; slot.cpuMs = Ms(c0);
     }
     nfSeq++;
-    if (nfTrace) for (auto& s : nfSlot) NfReadSlot(s, false);
+    if (NfTiming()) for (auto& s : nfSlot) NfReadSlot(s, false);
     if (!ok) { nfPrev = false; return nullptr; }
     nfKLast = cur;
     nfPrev = true;
