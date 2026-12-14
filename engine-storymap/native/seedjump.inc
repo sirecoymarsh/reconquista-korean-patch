@@ -74,15 +74,33 @@ static uint32_t SjImgKey(const std::vector<unsigned char>&d){uint32_t h=21661362
 static int SjImgDiff(const std::vector<unsigned char>&a,const std::vector<unsigned char>&b){if(a.size()!=b.size())return -2;int n=0;for(size_t i=0;i<a.size();i++)if(a[i]!=b[i]&&!SjImgVolatile(a,i))n++;return n;}
 // 처리기 첫머리와 같이 지금 사본 항목을 놓고(0x41e7e0: 수 0), 머리·프레임을 파일 것으로, 표마다 칸을 늘린 뒤(처리기와 같은 수+0x100) 불러오기의 항목 되살리기
 //  0x41d580(dst, src, 묶음, 범위 1·2·3)로 채운다. 정수·실수의 [+8] 은 파일 값 그대로(지역 표의 0 칸). 묶음은 값 복사본(0x41d580 이 새 객체 자리를 적는다)
-static bool SjImgApply(std::vector<unsigned char>d,const char*&why){if(!SjImgCheck(d,why))return false;
+static int sjImgHazard=0;   // 마지막 SjImgApply 에서 고치기 전 「배열 표시 0·원소 표시 -1」이던 원소 수(진단, seed_image hazard=)
+// 낮은 주소(12-14): 0x41d580 의 「이미 불러온 객체」 가름은 (묶음 주소+자리) 와 자리를 부호 있는 수로 견준다(cmp·jge, 0x41d5d4 등). exe 가 LARGE_ADDRESS_AWARE 라
+//  묶음이 2 GB 위에 잡히면 그 가름이 뒤집혀 묶음 객체의 [+4](자리 값)를 포인터로 읽는다. 엔진 불러오기(0x41de40)의 묶음도 같은 처지지만 짝 묶음은 이 DLL 이 잡으니
+//  VirtualAlloc(아래부터 찾는다)으로 2 GB 아래에 두고, 그래도 위면 엔진 상태를 건드리기 전에 그만둔다(why=high_addr).
+static bool SjImgApply(const std::vector<unsigned char>&d,const char*&why){if(!SjImgCheck(d,why))return false;
  uint32_t depth=SjU(d,0x90),cnt[3]={SjU(d,0x9c),SjU(d,0xa0),SjU(d,0xa4)};
+ size_t bo=SjImgTab(d)+size_t(cnt[0]+cnt[1]+cnt[2])*16,bn=d.size()-bo;
+ unsigned char*blob=(unsigned char*)VirtualAlloc(nullptr,bn?bn:1,MEM_COMMIT|MEM_RESERVE,PAGE_READWRITE);
+ if(!blob||uintptr_t(blob)+bn>=0x80000000u){if(blob)VirtualFree(blob,0,MEM_RELEASE);why="high_addr";return false;}
+ if(bn)memcpy(blob,d.data()+bo,bn);   // 값 복사본(0x41d580 이 새 객체 자리를 묶음에 적는다)
  ((void(__cdecl*)())0x41e7e0)();
  memcpy((void*)0x4fd7c8,d.data(),0xa3e0);memcpy((void*)0x507ba8,d.data()+0xa3e0,size_t(depth+1)*0xa8);
- const uint32_t*src=(const uint32_t*)(d.data()+SjImgTab(d));unsigned char*blob=d.data()+SjImgTab(d)+size_t(cnt[0]+cnt[1]+cnt[2])*16;
+ const uint32_t*src=(const uint32_t*)(d.data()+SjImgTab(d));
  static const uintptr_t arrAt[3]={0x5123c4,0x5123c8,0x5123cc},capAt[3]={0x4e9e00,0x4f3a7c,0x4f3a78};
  for(int t=0;t<3;t++){int&cap=*(int*)capAt[t];uintptr_t&arr=*(uintptr_t*)arrAt[t];
   if(int(cnt[t])>=cap){cap=int(cnt[t])+0x100;arr=(uintptr_t)((void*(__cdecl*)(void*,int))0x43b5f0)((void*)arr,cap*16);}
   for(uint32_t i=0;i<cnt[t];i++,src+=4){uint32_t*dst=(uint32_t*)arr+size_t(i)*4;((void(__cdecl*)(void*,const void*,void*,int))0x41d580)(dst,src,blob,t+1);if(src[1]<=1)dst[2]=src[2];}}
+ // 표시 칸 고르기(12-14): 0x41d580 은 새 객체의 [+4](저장기 0x41e9b0 의 표시)를 쓰지 않는다(힙 찌꺼기). 저장기 첫 바퀴(0x41dbf0, 표시 0)는 표시가 이미 0 인
+ //  문자열 배열(형 5)의 원소를 건너뛰므로, 배열 0·원소 -1 이 겹치면 크기 바퀴(표시 -1)가 그 원소를 빼고 쓰기 바퀴(0x41dcb0)는 쓴다 → 머리 +0xa8(묶음 크기)
+ //  < 실제 묶음. 그 세이브를 불러오면(0x41de40 은 머리 크기만큼 읽는다) 끝 객체를 넘쳐 읽는다(final4 B_44020: 2621 < 2634, 끝 지역 문자열).
+ //  처리기(0x41da40)가 지은 이미지는 배열 사본 표시 = 제 주소(0 아님)라 안 생긴다. 만든 객체의 표시를 모두 0 으로 — 크기 바퀴가 객체마다 한 번씩 센다.
+ sjImgHazard=0;
+ for(int t=0;t<3;t++){uint32_t*arr=*(uint32_t**)arrAt[t];if(!arr)continue;
+  for(uint32_t i=0;i<cnt[t];i++){uint32_t*e=arr+size_t(i)*4;uint32_t ty=e[1];if(ty<2||ty>5)continue;uint32_t*o=(uint32_t*)(uintptr_t)e[3];if(!o)continue;
+   if(ty==5){uint32_t m=o[2]*o[3]*o[4];for(uint32_t j=0;j<m;j++){uint32_t*el=(uint32_t*)(uintptr_t)o[5+j];if(!el)continue;if(o[1]==0&&el[1]==0xffffffffu)sjImgHazard++;el[1]=0;}}
+   o[1]=0;}}
+ VirtualFree(blob,0,MEM_RELEASE);
  return true;}
 // 처리기 첫 줄(0x41e7c0)처럼 산 표(이름 있는 변수·바닥 문맥의 문맥·지역)의 배열 객체 사본 자리 [+4] 를 비운다 — 생성기가 S 에서 뜬 사본을 놓은 뒤 남는 가리킴 정리
 static void SjLiveClearCopy(){uintptr_t ctx=0;for(uintptr_t c=*(uintptr_t*)0x5123b8;c;c=*(uintptr_t*)(c+0x1c))if(!*(int*)(c+4)){ctx=c;break;}
@@ -166,7 +184,7 @@ static void SeedResume(){if(sjPhase!=1)return;sjPhase=2;sjTResume=Now();sjLoadMs
  fcVars[1].value=sjGid;fcStoryTick=GetTickCount64();                                   // here: 예전 방식은 S 의 here 쓰기 뒤 S 를 쥔다
  char b[200];sprintf_s(b,"seed_loaded order=%d seed_gid=%d load_ms=%.1f d0=%d stage=%d resume=%08x:%d depth=%d w=%d",fcPending+1,sjGid,sjLoadMs,sjD0,fcStartStage,sjHistScript,sjHistIp-12,depth,sjHistW);FCLog(b);
  auto ti=Now();const char*why="none";bool img=!sjImg.empty()&&SjImgApply(sjImg,why);   // 짝 이미지(예전 방식이 여기서 쥐는 저장 이미지). 씨앗 머리의 프레임을 위에서 읽은 뒤
- sprintf_s(b,"seed_image order=%d seed_gid=%d img=%d ok=%d%s%s n=%d/%d/%d depth=%d ms=%.2f",fcPending+1,sjGid,sjImgGid,int(img),img?"":" why=",img?"":why,*(int*)0x4fd864,*(int*)0x4fd868,*(int*)0x4fd86c,*(int*)0x4fd858,Ms(ti));FCLog(b);
+ sprintf_s(b,"seed_image order=%d seed_gid=%d img=%d ok=%d%s%s n=%d/%d/%d depth=%d hazard=%d ms=%.2f",fcPending+1,sjGid,sjImgGid,int(img),img?"":" why=",img?"":why,*(int*)0x4fd864,*(int*)0x4fd868,*(int*)0x4fd86c,*(int*)0x4fd858,img?sjImgHazard:0,Ms(ti));FCLog(b);
  if(sjGid==fcTarget&&!sjDeferArrive){FCArrive(sjGid);return;}
  if(sjGid==fcTarget){sjArrivePending=true;flowFast.value=flowWarmStage=1;fcStoryEntered=false;*(int*)0x494894=1;return;}   // 처리기의 전환·대기를 빠른 모드로
  int st=sjLoadReal?1:fcStartStage;sjPendingStage=sjLoadReal&&fcStartStage==2?2:0;
@@ -283,9 +301,31 @@ static void SeedArrived(int id){char b[700];double total=sjT0?Ms(sjT0):-1.0;
 static void SeedEqSave(){char dir[MAX_PATH];if(GetEnvironmentVariableA("RECON_EQ_DIR",dir,MAX_PATH)<=0){FCLog("seed_eq no_dir");return;}CreateDirectoryA(dir,nullptr);
  char p[MAX_PATH+40];sprintf_s(p,"%s\\eq_%d.sav",dir,flowMark.value);DeleteFileA(p);((void(__cdecl*)(const char*))0x41e9b0)(p);   // 처리기를 다시 부르지 않는다(13.4)
  WIN32_FILE_ATTRIBUTE_DATA fa{};bool ok=GetFileAttributesExA(p,GetFileExInfoStandard,&fa)!=0;char b[200];
- sprintf_s(b,"seed_eq_saved order=%d ok=%d bytes=%lu d0=%d dc=%d e0=%d hist=%08x w=%d",flowMark.value,int(ok),ok?fa.nFileSizeLow:0ul,*(int*)0x5123d0,*(int*)0x5123dc,*(int*)0x5123e0,SjHistHash(),SjWCount());FCLog(b);}
+ long calc=0xa3e0L+long(*(int*)0x4fd858+1)*0xa8+16L*(*(int*)0x4fd864+*(int*)0x4fd868+*(int*)0x4fd86c)+*(int*)0x4fd870;   // 머리가 말하는 파일 크기(묶음 크기 +0xa8 = 0x4fd870)
+ sprintf_s(b,"seed_eq_saved order=%d ok=%d bytes=%lu calc=%ld d0=%d dc=%d e0=%d hist=%08x w=%d",flowMark.value,int(ok),ok?fa.nFileSizeLow:0ul,calc,*(int*)0x5123d0,*(int*)0x5123dc,*(int*)0x5123e0,SjHistHash(),SjWCount());FCLog(b);}
+// 이미지 객체의 저장기 표시 칸 [+4] 세기(op 208)와 일부러 「배열 0·원소 -1」 만들기(op 209) — SjImgApply 표시 고르기의 시험(RECON_PERF 만)
+static void SjMarks(int op){char b[240];int z[3]={},m1[3]={},ot[3]={},hz=0;bool poisoned=false;char pt='-';int pi=-1;
+ static const uintptr_t arrAt[3]={0x5123c4,0x5123c8,0x5123cc},cntAt[3]={0x4fd864,0x4fd868,0x4fd86c};
+ auto cnt=[&](int k,uint32_t v){if(v==0)z[k]++;else if(v==0xffffffffu)m1[k]++;else ot[k]++;};
+ for(int t=0;t<3;t++){uint32_t*arr=*(uint32_t**)arrAt[t];int n=*(int*)cntAt[t];if(!arr)continue;
+  for(int i=0;i<n;i++){uint32_t*e=arr+size_t(i)*4;uint32_t ty=e[1];if(ty<2||ty>5)continue;uint32_t*o=(uint32_t*)(uintptr_t)e[3];if(!o)continue;
+   if(op==209&&!poisoned&&ty==5&&o[2]*o[3]*o[4]>0&&o[5]){o[1]=0;((uint32_t*)(uintptr_t)o[5])[1]=0xffffffffu;poisoned=true;pt="ABC"[t];pi=i;}
+   cnt(ty==2?0:1,o[1]);
+   if(ty==5){uint32_t m=o[2]*o[3]*o[4];for(uint32_t j=0;j<m;j++){uint32_t*el=(uint32_t*)(uintptr_t)o[5+j];if(!el)continue;cnt(2,el[1]);if(o[1]==0&&el[1]==0xffffffffu)hz++;}}}}
+ sprintf_s(b,"seed_marks order=%d op=%d str=%d/%d/%d arr=%d/%d/%d elm=%d/%d/%d hazard=%d poison=%c%d",flowMark.value,op,z[0],m1[0],ot[0],z[1],m1[1],ot[1],z[2],m1[2],ot[2],hz,pt,pi);FCLog(b);}
+// 그림 표 덤프(op 212)·덧그림 흔적 켜기/끄기(op 210/211) — 도착 화면 4배 차이 진단(RECON_PERF 만). 이름은 자산 꼬리표(ASCII 밖은 ?)
+static void SjPicDump(){char b[400];int i=0;
+ for(Bitmap*p=*(Bitmap**)0x56a6ac;p&&i<600;p=(Bitmap*)p->next,i++){auto sh=shadows.find(p);auto as=assets.find(p);
+  uint32_t crc=p->pixels&&p->pitch>0&&p->h>0?SjCrc(0,p->pixels,size_t(p->pitch)*p->h):0;char nm[96]="";
+  if(as!=assets.end()){strncpy_s(nm,as->second.name.c_str(),_TRUNCATE);for(char*c=nm;*c;c++)if((unsigned char)*c<=0x20||(unsigned char)*c>=0x7f)*c='?';}
+  sprintf_s(b,"seed_pic i=%d %dx%d f=%d keep=%d crc=%08x sh=%d hd=%d alt=%d mask=%d name=%s",i,p->w,p->h,p->format,p->keep,crc,int(sh!=shadows.end()),
+   int(as!=assets.end()&&as->second.hd),int(sh!=shadows.end()&&HasAlt(sh->second.get())),int(p->mask!=nullptr),nm);FCLog(b);}
+ sprintf_s(b,"seed_pic_end count=%d shadows=%u",i,unsigned(shadows.size()));FCLog(b);}
 static void SeedOp(int op){char b[160];
  if(op==200){SeedEqSave();return;}
+ if(op==208||op==209){SjMarks(op);return;}
+ if(op==210||op==211){traceFrames=op==210;sprintf_s(b,"seed_trace %d",traceFrames);FCLog(b);return;}
+ if(op==212){SjPicDump();return;}
  if(op==201||op==202){sjUse=op==201;sprintf_s(b,"seed_use %d",int(sjUse));FCLog(b);return;}
  if(op>=204&&op<=207){if(op<206)sjDeferArrive=op==204;else sjLoadReal=op==206;sprintf_s(b,"seed_mode defer=%d loadreal=%d",int(sjDeferArrive),int(sjLoadReal));FCLog(b);return;}
  if(op==203){bool ok=SjBundle();sprintf_s(b,"seed_state use=%d bundle=%d seeds=%d",int(sjUse),int(ok),int(sjSeeds.size()));FCLog(b);return;}
