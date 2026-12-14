@@ -14,12 +14,17 @@
 // 글꼴로 그림)·굵게(thick≠0)·TextOutA 가 한 번이 아님·글꼴 파일이 다름(head 체크섬)·정렬이 TA_TOP|TA_LEFT/TA_BASELINE 아님도 GDI.
 // 얼굴 이름 → 글꼴은 DwFace() 한 곳(사용자 글꼴 교체는 이번에 만들지 않는다). 4배 글리프 캐시 키(TextFontKey)에 방식이 섞여 있다.
 // 엔진의 디스크 글리프 캐시(.fcd)는 1배 글리프라(엔진 커널이 GDI 4배에서 만든 것, 그대로) 두 방식이 섞일 일이 없다.
+// 1배가 그대로인 4×4 칸에는 DirectWrite 를 넣지 않는다(통합 시험에서 찾음, 12-14 밤): 4배 그림자는 1배 화소가 스냅숏과 달라진
+// 곳만 1배에서 다시 만든다(Nearest changedOnly). 엔진의 1배 섞기는 그 칸의 커널 값(GDI 4배 글리프 → Kernel)이 254 이상이면
+// 화소를 그대로 두므로, 그런 칸에 들어간 DirectWrite 가장자리는 4배에만 남아 다음 쪽에서도 지워지지 않고 쌓였다(같은 줄을 세 번
+// 그리면 가장자리 79→108→122, 같은 장면의 4배 화면이 앞에 본 글에 따라 달라짐). GDI 2단계 글리프는 잉크가 있는 칸의 커널이 늘
+// 242 이하라 이 일이 없었다. 잘린 양은 dwrite 줄의 clip_px·clip_mass_pct.
 
 static bool DwOn(){static const bool on=!Off(OFF_DWRITETEXT);return on;}
 struct DwFont{bool ok=false;Microsoft::WRL::ComPtr<IDWriteFontFace> face;float em=0,sx=1,sxTm=1;int ascent=0,descent=0,upm=0,charset=-1;UINT cpg=932;double ms=0;std::string why;};
 static std::unordered_map<uint32_t,DwFont> dwFonts;
 static uint64_t dwGlyphs=0,dwReplaced=0,dwMismatch=0,dwFallback=0,dwFallbackHangul=0,dwThick=0,dwNoFont=0,dwNoText=0,dwMulti=0,dwBlank=0,dwBilevel=0,dwAlign=0,dwRasterFail=0;
-static std::vector<float> dwRatios;static int dwShift[25]{};static double dwMs=0;
+static std::vector<float> dwRatios;static int dwShift[25]{};static double dwMs=0;static uint64_t dwClipPx=0,dwClipMass=0,dwMass=0;
 static BOOL WINAPI DwTextOut(HDC dc,int x,int y,LPCSTR s,int n){
  if(textActive&&dc==*(HDC*)0x4e95dc){dwText.calls++;dwText.x=x;dwText.y=y;dwText.n=std::clamp(n,0,7);if(s)memcpy(dwText.s,s,size_t(dwText.n));}
  return TextOutA(dc,x,y,s,n);}
@@ -51,10 +56,11 @@ static const DwFont& DwFontFor(HDC dc){uint32_t key=TextFontKey();auto it=dwFont
  return dwFonts.emplace(key,std::move(F)).first->second;}
 static void DwLog(bool force=false){if(!logFile)return;if(!force&&!(perf&&dwGlyphs%50==1))return;
  std::vector<float> v=dwRatios;std::sort(v.begin(),v.end());auto q=[&](double p){return v.empty()?0.f:v[std::min(v.size()-1,size_t(p*double(v.size()-1)+.5))];};
- fprintf(logFile,"dwrite glyphs=%llu replaced=%llu mismatch=%llu fallback=%llu fallback_hangul=%llu thick=%llu nofont=%llu notext=%llu multi=%llu blank=%llu align=%llu raster_fail=%llu bilevel=%llu ratio_p50=%.3f p95=%.3f max=%.3f shift00=%d shift_x_minus=%d shift_x_plus=%d shift_y_minus=%d shift_y_plus=%d ms=%.1f\n",
+ fprintf(logFile,"dwrite glyphs=%llu replaced=%llu mismatch=%llu fallback=%llu fallback_hangul=%llu thick=%llu nofont=%llu notext=%llu multi=%llu blank=%llu align=%llu raster_fail=%llu bilevel=%llu ratio_p50=%.3f p95=%.3f max=%.3f shift00=%d shift_x_minus=%d shift_x_plus=%d shift_y_minus=%d shift_y_plus=%d ms=%.1f clip_px=%llu clip_mass_pct=%.4f\n",
   (unsigned long long)dwGlyphs,(unsigned long long)dwReplaced,(unsigned long long)dwMismatch,(unsigned long long)dwFallback,(unsigned long long)dwFallbackHangul,(unsigned long long)dwThick,(unsigned long long)dwNoFont,(unsigned long long)dwNoText,(unsigned long long)dwMulti,(unsigned long long)dwBlank,(unsigned long long)dwAlign,(unsigned long long)dwRasterFail,(unsigned long long)dwBilevel,
   q(.5),q(.95),v.empty()?0.f:v.back(),dwShift[12],dwShift[10]+dwShift[11]+dwShift[5]+dwShift[6]+dwShift[0]+dwShift[1]+dwShift[15]+dwShift[16]+dwShift[20]+dwShift[21],dwShift[13]+dwShift[14]+dwShift[8]+dwShift[9]+dwShift[3]+dwShift[4]+dwShift[18]+dwShift[19]+dwShift[23]+dwShift[24],
-  dwShift[0]+dwShift[1]+dwShift[2]+dwShift[3]+dwShift[4]+dwShift[5]+dwShift[6]+dwShift[7]+dwShift[8]+dwShift[9],dwShift[15]+dwShift[16]+dwShift[17]+dwShift[18]+dwShift[19]+dwShift[20]+dwShift[21]+dwShift[22]+dwShift[23]+dwShift[24],dwMs);fflush(logFile);}
+  dwShift[0]+dwShift[1]+dwShift[2]+dwShift[3]+dwShift[4]+dwShift[5]+dwShift[6]+dwShift[7]+dwShift[8]+dwShift[9],dwShift[15]+dwShift[16]+dwShift[17]+dwShift[18]+dwShift[19]+dwShift[20]+dwShift[21]+dwShift[22]+dwShift[23]+dwShift[24],dwMs,
+  (unsigned long long)dwClipPx,dwMass?100.0*double(dwClipMass)/double(dwMass):0.0);fflush(logFile);}
 // GlyphRendered(text4k.inc) 에서: g4 = DIB 의 GDI 4배 글리프(found 열부터 4w×4h). 맞으면 g4.px 를 DirectWrite 덮임으로 바꾼다.
 static void DwGlyph(Glyph4&g4,int found,int code){const DwText tc=dwTake;if(!DwOn())return;LONGLONG t0=Now();dwGlyphs++;
  auto done=[&](){dwMs+=Ms(t0);DwLog();};
@@ -96,7 +102,11 @@ static void DwGlyph(Glyph4&g4,int found,int code){const DwText tc=dwTake;if(!DwO
   if(bad<bestBad||(bad==bestBad&&abs(dx)+abs(dy)<abs(bdx)+abs(bdy))){bestBad=bad;bdx=dx;bdy=dy;}}
  float ratio=float(bestBad)/float(std::max(1,gdiInk));if(dwRatios.size()<200000)dwRatios.push_back(ratio);dwShift[(bdy+2)*5+(bdx+2)]++;
  if(ratio>0.25f){dwMismatch++;if(logFile&&dwMismatch<=30){fprintf(logFile,"dwrite mismatch code=%04x ratio=%.3f shift=%d,%d gdi_ink=%d dw_ink=%d size=%dx%d\n",code,ratio,bdx,bdy,gdiInk,dwInk,W,H);fflush(logFile);}done();return;}
- for(int y=0;y<H;y++){unsigned char*gp=g4.px.data()+size_t(y)*W;int sy=y-bdy;for(int x=0;x<W;x++){int sx=x-bdx;int a=sy>=0&&sy<H&&sx>=0&&sx<W?cov[size_t(sy)*W+sx]:0;gp[x]=(unsigned char)(255-a);}}
+ // 1배가 바뀌는 칸만(머리 주석): GDI 칸의 커널 ≤ 253 = 엔진의 1배 섞기가 그 화소를 바꾼다(m = 덮임+1 < 255)
+ const int CW=W/4,CH=H/4;std::vector<unsigned char> keep(size_t(CW)*CH,0);
+ for(int cy=0;cy<CH;cy++)for(int cx=0;cx<CW;cx++)keep[size_t(cy)*CW+cx]=Kernel(g4.px.data(),W,cx*4,cy*4)<=253;
+ for(int y=0;y<H;y++){unsigned char*gp=g4.px.data()+size_t(y)*W;int sy=y-bdy;for(int x=0;x<W;x++){int sx=x-bdx;int a=sy>=0&&sy<H&&sx>=0&&sx<W?cov[size_t(sy)*W+sx]:0;
+  dwMass+=unsigned(a);if(a&&!keep[size_t(y/4)*CW+x/4]){dwClipPx++;dwClipMass+=unsigned(a);a=0;}gp[x]=(unsigned char)(255-a);}}
  dwReplaced++;done();}
 // 시험(RECON_PERF): WM_APP+80 op 240 = 지금까지의 통계 한 줄
 static void DwTest(int op,LPARAM){if(op==240){DwLog(true);if(logFile){fprintf(logFile,"dwrite test on=%d fonts=%zu\n",int(DwOn()),dwFonts.size());fflush(logFile);}}}
