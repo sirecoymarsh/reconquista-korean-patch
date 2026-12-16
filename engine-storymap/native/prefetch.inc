@@ -105,6 +105,10 @@ static bool PrefetchEnqueueOne(uint32_t k,int w4,int h4,int format){
  wchar_t path[MAX_PATH],jpath[MAX_PATH];
  swprintf_s(path,L"%s\\hires\\%08x.png",root,k);swprintf_s(jpath,L"%s\\hires-jxl\\%08x.jxl",root,k);
  bool png=false,jx=JxlCurrent(k,jpath,path,png,false);
+ if(RkEDAsset(k)||RkDialogueCard(k)){
+  swprintf_s(path,L"%s\\ko-cards\\%08x.png",root,k);
+  jx=false;png=GetFileAttributesW(path)!=INVALID_FILE_ATTRIBUTES;
+ }
  if(!png&&!jx)return false;
  PrefetchEnsureWorkers();if(!pfWorkers)return false;
  auto*j=new PrefetchJob();

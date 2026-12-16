@@ -939,6 +939,7 @@ static void OpenFlowChart(){Init();LONGLONG topen=Now();FCLog("open_request");if
 
 static WNDPROC fcPreviousProc=nullptr;
 static LRESULT CALLBACK FCGameProc(HWND h,UINT m,WPARAM w,LPARAM l){MovieTraceParent(m,w,l);
+ if(rkplayer::handle(h,m,w,l)||rkvoice::handle(h,m,w,l))return 0;
  if(m==WM_SETTEXT)return GameTitleText(h);
  if(m==WM_FCREOPEN){if(!fcOpen){fcCover=false;KillTimer(fcWindow,FC_COVER_TIMER);fcCoverText.clear();fcReplay=false;fcReplayStage=0;FCLog("replay_reopen");OpenFlowChart();}return 0;}
  if(fcCover&&!fcOpen&&((m>=WM_KEYFIRST&&m<=WM_KEYLAST)||(m>=WM_MOUSEFIRST&&m<=WM_MOUSELAST)))return 0;

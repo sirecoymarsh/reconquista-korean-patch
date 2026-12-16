@@ -103,7 +103,65 @@ static bool cg4k=true,cgDesired=true,cgPending=false,cgApplyFailed=false;static 
 static std::unordered_set<uint32_t> ntKeys;
 static bool NtKey(uint32_t key){return ntKeys.count(key)!=0;}
 static bool AltWant(){return hdPack?cgDesired:(cgNative&&!Off(OFF_NATIVE));}
-static bool IsCG(uint32_t key){return std::binary_search(std::begin(cgKeys),std::end(cgKeys),key)||std::binary_search(std::begin(uiKeys),std::end(uiKeys),key);}
+namespace rkplayer { static void asset(uint32_t key); }
+static bool RkDialogueCard(uint32_t k){
+ switch(k){
+  case 0x629d5d69u: case 0x253d27b9u: case 0xe4092fc7u: case 0xa3a95517u: case 0x883ca3a4u: case 0x19ee88b9u:
+  case 0x00b8b616u: case 0x4718ccc6u: case 0x7a78e576u:
+   return true;
+  default: return false;
+ }
+}
+static bool RkMenuCaption(uint32_t k){
+ switch(k){
+  case 0x0067ed46u: case 0x3017a687u: case 0x5cee30f5u: case 0x6a858b04u: case 0xc4e560a7u: case 0xce09df37u:
+  case 0xef78b08cu: case 0xfe7994f6u:
+   return true;
+  default: return false;
+ }
+}
+static bool RkEDAsset(uint32_t k){
+ switch(k){
+  case 0x0067ed46u: case 0x012b6e07u: case 0x014886aau: case 0x019ef2c1u: case 0x055a17beu: case 0x06e64b6bu:
+  case 0x09a66b2au: case 0x0c3b0c76u: case 0x0c8e90b0u: case 0x0d46d595u: case 0x1043e52du: case 0x17afcdffu:
+  case 0x21abffb0u: case 0x2da5ac8fu: case 0x2dcff1bdu: case 0x3017a687u: case 0x315b25c6u: case 0x31eeb900u:
+  case 0x34c6429au: case 0x383a3e0eu: case 0x3b8662dbu: case 0x3caecf08u: case 0x3cfedb71u: case 0x408e749eu:
+  case 0x414631bbu: case 0x42fa6d6eu: case 0x468b14d7u: case 0x4b2eea60u: case 0x4b6c0f73u: case 0x4c5653cau:
+  case 0x4c8027a1u: case 0x5cee30f5u: case 0x5d8b4426u: case 0x606d0d84u: case 0x6a858b04u: case 0x6c635ebbu:
+  case 0x71367a7au: case 0x71666e03u: case 0x764ec3d0u: case 0x7a8415eeu: case 0x7beb3d67u: case 0x7d683d3cu:
+  case 0x7f9a44deu: case 0x8030dcd6u: case 0x807239c5u: case 0x83ce6510u: case 0x86e69e8au: case 0x870a806fu:
+  case 0x89a6becbu: case 0x8a1ae21eu: case 0x8bd2a73bu: case 0x8e6b9ba7u: case 0x96d79783u: case 0xa45bf61bu:
+  case 0xa73f8d1eu: case 0xab31de21u: case 0xb1d8c64bu: case 0xb30bb217u: case 0xb4c6977bu: case 0xb634ee99u:
+  case 0xb77acbaeu: case 0xba3abda6u: case 0xba6aa9dfu: case 0xbb86b73au: case 0xbeae4ca0u: case 0xbef55141u:
+  case 0xc146e45au: case 0xc46e1fc0u: case 0xc4e560a7u: case 0xc61a0630u: case 0xc7d24315u: case 0xc9cbe177u:
+  case 0xca14550fu: case 0xca77bda2u: case 0xcdba98ceu: case 0xce06c41bu: case 0xce09df37u: case 0xdb1f3688u:
+  case 0xdcf31e5au: case 0xe6f97f2au: case 0xeaf72c15u: case 0xef78b08cu: case 0xf0dab17eu: case 0xf366edabu:
+  case 0xf4abc8c7u: case 0xf7179412u: case 0xf7f21cadu: case 0xf90e3670u: case 0xfab26aa5u: case 0xfbfc4f92u:
+  case 0xfe7994f6u:
+   return true;
+  default: return false;
+ }
+}
+static bool RkEDMask(uint32_t k){
+ switch(k){
+  case 0x014886aau: case 0x0d46d595u: case 0x1043e52du: case 0x17afcdffu: case 0x21abffb0u: case 0x2da5ac8fu:
+  case 0x2dcff1bdu: case 0x3caecf08u: case 0x408e749eu: case 0x4b6c0f73u: case 0x4c8027a1u: case 0x5d8b4426u:
+  case 0x606d0d84u: case 0x6a858b04u: case 0x6c635ebbu: case 0x71666e03u: case 0x7a8415eeu: case 0x7d683d3cu:
+  case 0x8030dcd6u: case 0x8bd2a73bu: case 0x96d79783u: case 0xa73f8d1eu: case 0xab31de21u: case 0xb1d8c64bu:
+  case 0xb634ee99u: case 0xba3abda6u: case 0xc61a0630u: case 0xca14550fu: case 0xdb1f3688u: case 0xdcf31e5au:
+  case 0xe6f97f2au: case 0xeaf72c15u: case 0xef78b08cu: case 0xf7f21cadu: case 0xfbfc4f92u:
+   return true;
+  default: return false;
+ }
+}
+static bool RkAnswer(uint32_t k){
+ switch(k){
+  case 0x09a66b2au: case 0x34c6429au: case 0x86e69e8au: case 0xbb86b73au: case 0xbef55141u: case 0xc146e45au:
+   return true;
+  default: return false;
+ }
+}
+static bool IsCG(uint32_t key){if(RkAnswer(key)||RkMenuCaption(key)||RkDialogueCard(key))return false;return std::binary_search(std::begin(cgKeys),std::end(cgKeys),key)||std::binary_search(std::begin(uiKeys),std::end(uiKeys),key);}
 static void Dirty(Shadow*s,Box r){if(!s||r.w<=0||r.h<=0)return;s->revision=++revisionClock;
  if(s->dirty.w<=0||s->dirty.h<=0)s->dirty=r;else{int x=std::min(s->dirty.x,r.x),y=std::min(s->dirty.y,r.y);s->dirty={x,y,std::max(s->dirty.x+s->dirty.w,r.x+r.w)-x,std::max(s->dirty.y+s->dirty.h,r.y+r.h)-y};}}
 static bool LoadHD(Bitmap*,const char*,uint64_t);static void Join(Shadow*);static void JoinAll();static void ApplyCG();static void SettleFor(Shadow*);static void SettleAll();static bool Defer(char,Bitmap*,Bitmap*,Shadow*,Shadow*,const Box&,const Box&,int);static void FinishFrame();static void DeferInit();static void PrefetchStartupUI();static bool IsChronicleArt(Bitmap*);static void CoveredNoteBox(const Box&);   // defer.inc / prefetch.inc
@@ -325,7 +383,7 @@ static void HitchMemory(){if(!logFile)return;PROCESS_MEMORY_COUNTERS_EX pm{};pm.
  fprintf(logFile,"hitch_memory private_mb=%u free_mb=%u largest_free_mb=%u shadows_mb=%u spare_mb=%u decoded_mb=%u gpu_mb=%u\n",unsigned(pm.PrivateUsage>>20),unsigned(freeTotal>>20),unsigned(largest>>20),unsigned(used>>20),unsigned(spareBytes>>20),unsigned(decodedBytes>>20),unsigned(gpuArtBytes>>20));}
 #include "prefetch.inc"
 // ------------------------------------------------------------------------------------------------ decoding off the game thread (Turbo Parallel GPU Workers)
-static bool AuthoredGlyphMask(uint32_t key){switch(key){case 0xb97b5455u:case 0xe07abd81u:case 0xfedb2e85u:case 0x66eecf2fu:case 0xc3bb0735u:case 0xadb21c8au:case 0x719bdb25u:case 0xb0b72c32u:case 0x4cfbf295u:case 0x7bebff97u:case 0x0b5b8845u:case 0xfd7f8d39u:case 0x363ba1f5u:case 0x36235e9cu:case 0xb46b3624u:case 0xc775ec49u:case 0xdff71c66u:case 0xc1be3669u:case 0xf2186fcbu:case 0x69de5283u:case 0x8eddee56u:case 0x22ce5072u:return true;default:return false;}}
+static bool AuthoredGlyphMask(uint32_t key){if(RkEDMask(key))return true;switch(key){case 0xb97b5455u:case 0xe07abd81u:case 0xfedb2e85u:case 0x66eecf2fu:case 0xc3bb0735u:case 0xadb21c8au:case 0x719bdb25u:case 0xb0b72c32u:case 0x4cfbf295u:case 0x7bebff97u:case 0x0b5b8845u:case 0xfd7f8d39u:case 0x363ba1f5u:case 0x36235e9cu:case 0xb46b3624u:case 0xc775ec49u:case 0xdff71c66u:case 0xc1be3669u:case 0xf2186fcbu:case 0x69de5283u:case 0x8eddee56u:case 0x22ce5072u:return true;default:return false;}}
 static void ClipMaskToBaseBuf(unsigned char*dst,int w4,int h4,int dstPitch,const unsigned char*m1,int w1,int h1,int p1,uint32_t key){
  if(AuthoredGlyphMask(key)||!dst||!m1||w4!=w1*4||h4!=h1*4)return;
  for(int y=0;y<h1;y++){const unsigned char*r1=m1+size_t(y)*p1;
@@ -484,8 +542,18 @@ static bool IsChronicleLegacyArt(const char*name){
 static ULONGLONG titleShownTick=0;
 static bool LoadHD(Bitmap* b,const char* name,uint64_t fp){if(flowWarmStage==2||IsChronicleLegacyArt(name))return false;if(!Valid(b))return false;Init();SpriteIndex();uint32_t key=Key(name);
  auto sm=spriteMasks.find(key);uint32_t art=sm!=spriteMasks.end()?sm->second:key;auto sp=b->format?spritePatches.end():spritePatches.find(key);const SpritePatch*patch=sp!=spritePatches.end()?&sp->second:nullptr;
- if(b->format&&sm==spriteMasks.end()&&!std::binary_search(std::begin(uiGrayKeys),std::end(uiGrayKeys),key))return false;if(missing.count(key)||!wic)return false;
+ if(b->format&&!RkEDMask(key)&&sm==spriteMasks.end()&&!std::binary_search(std::begin(uiGrayKeys),std::end(uiGrayKeys),key))return false;if(missing.count(key)||!wic)return false;
  uint32_t file=patch?patch->base:art;wchar_t path[MAX_PATH],jpath[MAX_PATH],ppath[MAX_PATH]{},pjpath[MAX_PATH]{};swprintf_s(path,L"%s\\hires\\%08x.png",root,file);swprintf_s(jpath,L"%s\\hires-jxl\\%08x.jxl",root,file);bool png=false,jx=JxlCurrent(file,jpath,path,png,false);
+ if(RkEDAsset(file)){
+  swprintf_s(path,L"%s\\ko-cards\\%08x.png",root,file);
+  jx=false;png=GetFileAttributesW(path)!=INVALID_FILE_ATTRIBUTES;
+  if(logFile&&perf){fprintf(logFile,"subtitle_ed key=%08x present=%d base=%dx%d fmt=%d tick=%llu\n",file,int(png),b->w,b->h,b->format,GetTickCount64());LogFlush();}
+ }
+ if(RkDialogueCard(file)){
+  swprintf_s(path,L"%s\\ko-cards\\%08x.png",root,file);
+  jx=false;png=GetFileAttributesW(path)!=INVALID_FILE_ATTRIBUTES;
+  if(logFile&&perf){fprintf(logFile,"subtitle_card key=%08x present=%d base=%dx%d\n",file,int(png),b->w,b->h);LogFlush();}
+ }
  bool ppng=false,pjx=false;if(patch){swprintf_s(ppath,L"%s\\hires-patch\\%08x.png",root,key);swprintf_s(pjpath,L"%s\\hires-patch\\%08x.jxl",root,key);pjx=JxlCurrent(key,pjpath,ppath,ppng,true);}
  if(testNoPack){png=jx=ppng=pjx=false;}
  if(!png&&!jx&&!patch&&art==key&&NtKey(key)&&!JxlIsSkipped(key)){swprintf_s(jpath,L"%s\\native-title\\%08x.jxl",root,key);jx=GetFileAttributesW(jpath)!=INVALID_FILE_ATTRIBUTES;}
@@ -657,7 +725,7 @@ static Bitmap* LoadCommon(LoadFn fn,const char* n){if(nesting)return fn(n);nesti
   nesting--;return b;
  }
  LONGLONG engineLoad=hitch?Now():0;Bitmap* b=fn(n);lastLoadTick=GetTickCount64();if(hitch)hEngLoadMs+=Ms(engineLoad);if(probe&&logFile){fprintf(logFile,"load call %s %dx%d\n",n,b?b->w:0,b?b->h:0);LogFlush();}{try{bool loaded=false;uint64_t fp=Valid(b)?Fingerprint(b):0;
-  if(Valid(b)){fastStubs.erase(b);fastStubMeta.erase(b);auto tag=assets.find(b);uint32_t k=Key(n);bool same=tag!=assets.end()&&Key(tag->second.name.c_str())==k&&tag->second.hash==fp;auto sh=same&&tag->second.hd?shadows.find(b):shadows.end();
+  if(Valid(b)){fastStubs.erase(b);fastStubMeta.erase(b);auto tag=assets.find(b);uint32_t k=Key(n);rkplayer::asset(k);bool same=tag!=assets.end()&&Key(tag->second.name.c_str())==k&&tag->second.hash==fp;auto sh=same&&tag->second.hd?shadows.find(b):shadows.end();
    if(!Off(OFF_REUSE)&&sh!=shadows.end()&&(!IsCG(k)||Off(OFF_ALT)||HasAlt(sh->second.get()))){loaded=true;hLoadReuse++;sh->second->age=++tick;}else{if(!same)ForgetShadow(b);loaded=LoadHD(b,n,fp);}}
   if(!loaded&&hdPack&&Valid(b)&&IsCG(Key(n))&&flowWarmStage!=2&&!IsChronicleLegacyArt(n)){cgApplyFailed=true;if(logFile){fprintf(logFile,"required_asset_failed key=%08x name=%s format=%d used=%llu\n",Key(n),n,b->format,used);fflush(logFile);}}if(Valid(b))assets[b]={n,fp,loaded};if(Valid(b)&&!b->format)PrefetchAfter(Key(n));}catch(const std::bad_alloc&){cgApplyFailed=true;if(logFile)fprintf(logFile,"asset allocation fallback\n");}nesting--;}return b;}
 static Bitmap* __cdecl Load(const char*n){return LoadCommon(oldLoad,n);}
@@ -869,12 +937,14 @@ static bool FCReplaying();   // flow.inc: a story flow replay is on
 static bool FCLoadingActive();
 using VarFn=Variable*(__cdecl*)(Variable*,short*);using VarHashFn=Variable*(__cdecl*)(uint32_t);static VarFn oldVarFind,oldVarWrite;static VarHashFn oldVarHash;
 static void ChoiceAtWait(Variable*v);         // a choice waiting for the pause loop (below)
-static Variable* __cdecl VarFind(Variable*v,short*index){if(v&&v->scope==0){if(auto p=FCVar(v->hash,nullptr))return p;if(v->hash==flowFast.hash){SeedFlowRead();return &flowFast;}if(v->hash==flowMark.hash)return &flowMark;if(v->hash==configVisibleVar.hash)return &configVisibleVar;if(auto p=ReviewVar(v->hash))return p;if(auto p=ReviewChronicle(v->hash))return p;}Variable*p=oldVarFind(v,index);ChoiceAtWait(p);return p;}
+#include "captions.inc"
+#include "player.inc"
+static Variable* __cdecl VarFind(Variable*v,short*index){if(v&&v->scope==0){if(rkvoice::known(v->hash)){SeedFlowRead();rkvoice::dispatch(v->hash);return &flowFast;}if(auto p=FCVar(v->hash,nullptr))return p;if(v->hash==flowFast.hash){SeedFlowRead();return &flowFast;}if(v->hash==flowMark.hash)return &flowMark;if(v->hash==configVisibleVar.hash)return &configVisibleVar;if(auto p=ReviewVar(v->hash))return p;if(auto p=ReviewChronicle(v->hash))return p;}Variable*p=oldVarFind(v,index);ChoiceAtWait(p);return p;}
 static bool MapTabPressed(const Variable*v);   // the text box's 「지도」 button (below)
 static bool BlRetPressed(const Variable*v);static bool BlChoiceWheel(Variable*v);static bool BlKeyOpen();   // d2dbacklog.inc: 기록의 들머리(@ret 6, 선택지 휠, PgUp)
 static void ReplayNoSave(Variable*v);         // a save or load chosen in a replay (below)
-static Variable* __cdecl VarWrite(Variable*v,short*index){if(MapTabPressed(v)||BlRetPressed(v)||BlChoiceWheel(v))return oldVarWrite(v,index);ReplayNoSave(v);if(v&&v->scope==0){if(auto p=FCVar(v->hash,v))return p;if(v->hash==flowFast.hash){int st=v->value;if(FCLoadingActive()&&st==2&&fcStartStage<2)st=fcStartStage;int prev=flowWarmStage;flowFast.value=st;flowWarmStage=st;if(prev==2&&st!=2){fcStoryEntered=false;FastStubFinish();}return &flowFast;}if(v->hash==flowMark.hash){flowMark.value=v->value;flowArriveTick=GetTickCount64();if(v->value>0){GameTitle(L"레콩키스타 · 검수용 재생 (F11: 이야기 흐름)");if(forceStartupFullscreen){forceStartupFullscreen=false;PostMessageW(Game(),WM_KEYDOWN,VK_F4,0);}}if(logFile){fprintf(logFile,"flow_arrived=%d fast=%d\n",v->value,flowFast.value);fflush(logFile);}return &flowMark;}if(v->hash==configVisibleVar.hash){configVisibleVar.value=v->value;PostMessageW(Game(),WM_APP+81,0,0);return &configVisibleVar;}if(auto p=ReviewVar(v->hash))return p;}return oldVarWrite(v,index);}
-static Variable* __cdecl VarHash(uint32_t hash){if(auto p=FCVar(hash,nullptr))return p;if(hash==flowFast.hash)return &flowFast;if(hash==flowMark.hash)return &flowMark;if(hash==configVisibleVar.hash)return &configVisibleVar;if(auto p=ReviewVar(hash))return p;if(auto p=ReviewChronicle(hash))return p;return oldVarHash(hash);}
+static Variable* __cdecl VarWrite(Variable*v,short*index){if(v&&v->hash==0x1d87e48eu)rkplayer::pauseFlag(v->value);if(MapTabPressed(v)||BlRetPressed(v)||BlChoiceWheel(v))return oldVarWrite(v,index);ReplayNoSave(v);if(v&&v->scope==0){if(auto p=FCVar(v->hash,v))return p;if(v->hash==flowFast.hash){int st=v->value;if(FCLoadingActive()&&st==2&&fcStartStage<2)st=fcStartStage;int prev=flowWarmStage;flowFast.value=st;flowWarmStage=st;if(prev==2&&st!=2){fcStoryEntered=false;FastStubFinish();}return &flowFast;}if(v->hash==flowMark.hash){flowMark.value=v->value;flowArriveTick=GetTickCount64();if(v->value>0){GameTitle(L"레콩키스타 · 검수용 재생 (F11: 이야기 흐름)");if(forceStartupFullscreen){forceStartupFullscreen=false;PostMessageW(Game(),WM_KEYDOWN,VK_F4,0);}}if(logFile){fprintf(logFile,"flow_arrived=%d fast=%d\n",v->value,flowFast.value);fflush(logFile);}return &flowMark;}if(v->hash==configVisibleVar.hash){configVisibleVar.value=v->value;PostMessageW(Game(),WM_APP+81,0,0);return &configVisibleVar;}if(auto p=ReviewVar(v->hash))return p;}return oldVarWrite(v,index);}
+static Variable* __cdecl VarHash(uint32_t hash){if(rkvoice::known(hash)){rkvoice::dispatch(hash);return &flowFast;}if(auto p=FCVar(hash,nullptr))return p;if(hash==flowFast.hash)return &flowFast;if(hash==flowMark.hash)return &flowMark;if(hash==configVisibleVar.hash)return &configVisibleVar;if(auto p=ReviewVar(hash))return p;if(auto p=ReviewChronicle(hash))return p;return oldVarHash(hash);}
 static Variable* VarOf(uint32_t hash){return oldVarHash?oldVarHash(hash):nullptr;}   // a VM variable by its hash, the engine's own lookup
 // The text box's buttons by key (11-25, the user: 「플레이 창에서 단축키로 게임 조작 가능하게. 지금은 하단 커맨드들은
 // 마우스로만 작동해」): a key is a choice the way console.mjo's own non-button handlers ($lclick/$rclick/$mroll@CONSOLE)
