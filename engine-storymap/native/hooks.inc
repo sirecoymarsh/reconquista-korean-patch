@@ -27,9 +27,10 @@ static const unsigned char expected25[]={0x53,0x8b,0x5c,0x24,0x08};             
 static const unsigned char expected26[]={0x53,0x8b,0x5c,0x24,0x0c};                           // 0x4146e0 glyph into the engine's cache
 static const unsigned char expected27[]={0xa1,0xc8,0x6a,0x56,0x00};                           // 0x432350 $get_autospeed (auto_rate.inc)
 static const unsigned char expected28[]={0x56,0x8b,0x35,0xac,0xa6,0x56,0x00};                 // 0x43b020 free every unkept picture (12-10 FreeAll)
-static const unsigned char voiceStopEntry[]={0xa1,0x18,0x96,0x56,0x00};   // mov eax,[voice handle]
+static const unsigned char voiceEntry[]={0xa1,0x18,0x96,0x56,0x00};   // mov eax,[voice handle]
 static Hook hooks[]={
-{0x4336c0,5,voiceStopEntry,(void*)VoiceCutStop,(void**)&originalVoiceStop},
+{0x4336c0,5,voiceEntry,(void*)VoiceCutStop,(void**)&originalVoiceStop},
+{0x433810,5,voiceEntry,(void*)VoiceCutWait,(void**)&originalVoiceWait},
 {0x417950,6,expected0,(void*)Load,(void**)&oldLoad},
 {0x43afb0,5,expected1,(void*)Free,(void**)&oldFree},
 {0x442870,7,expected2,(void*)Copy,(void**)&oldCopy},

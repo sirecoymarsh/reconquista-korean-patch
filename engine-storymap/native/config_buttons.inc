@@ -34,24 +34,54 @@ static void ToggleVoiceCut(){
  VoiceCut()=next;
  if(logFile&&perf){fprintf(logFile,"voicecut setting=%d\n",int(next));fflush(logFile);}
 }
-// The two 1.4 editions use the same console.mjo PAUSE. Verify its instruction and following VOICE_END.
-static bool VoiceCutDialogue(){
+// Match the surrounding bytecode as well as the return offset in both 1.4 editions.
+template<size_t N>
+static bool VoiceCutAt(uintptr_t offset,const unsigned char (&signature)[N]){
  const auto task=*(const uintptr_t**)0x56e1a4;
  if(!task||!*task)return false;
  const uintptr_t ip=*task,script=((uintptr_t(__cdecl*)(uintptr_t))0x40a640)(ip);
- if(!script)return false;
- const uintptr_t offset=ip-*(const uintptr_t*)(script+0xa4);
+ if(!script||ip-*(const uintptr_t*)(script+0xa4)!=offset)return false;
+ return offset>=12&&*(const uint32_t*)(script+0x90)>=offset-12+N
+     &&memcmp((const void*)(ip-12),signature,N)==0;
+}
+static bool VoiceCutDialogue(){
  static const unsigned char stopAndEnd[]={
   0x3a,0x08,0x89,0x07, 0x35,0x08,0x69,0xed,0xd6,0x05,0,0,
   0x3a,0x08,0x8a,0x07, 0x01,0x08,0x0a,0,'V','O','I','C','E','_','E','N','D',0};
- return offset==0xd2b9&&*(const uint32_t*)(script+0x90)>=offset+sizeof(stopAndEnd)-12
-     &&memcmp((const void*)(ip-12),stopAndEnd,sizeof(stopAndEnd))==0;
+ return VoiceCutAt(0xd2b9,stopAndEnd);
+}
+// Read the fast-mode flags without polling the engine, which can consume an input.
+// Shift/Caps Lock only skip a line that was already read. A pending key on unread
+// text must not prevent a real click from keeping the voice.
+static bool VoiceCutSkipping(){
+ const bool readSkip=*(int*)0x49489c&&(*(int*)0x494898||*(int*)0x4e9df0);
+ return fcLoading||flowFast.value||*(int*)0x494894||(!*(int*)0x4948ac&&readSkip);
+}
+static int carriedVoice=0;
+static int (__cdecl *originalVoiceWait)();
+static int __cdecl VoiceCutWait(){
+ int& channel=*(int*)0x569618;
+ // Only yazlib's voice_wait_skip after a manual PAUSE on this very clip.
+ // A new voice, a timed scene before PAUSE, and auto mode still wait normally.
+ static const unsigned char waitSkip[]={
+  0x3a,0x08,0x1c,0x02, 0x35,0x08,0xc7,0x72,0xf6,0xd1,0,0,
+  0x3a,0x08,0x1d,0x02, 0x44,0x08,0x44,0x08,0x3a,0x08,0x1e,0x02};
+ if(!carriedVoice||channel!=carriedVoice||VoiceCut()||AutoOn()||blOpen||
+    VoiceCutSkipping()||!VoiceCutAt(0x234e,waitSkip))return originalVoiceWait();
+ // Let the VM finish its wait through the normal no-voice path. The mixer keeps
+ // playing the old clip, and the next voice still owns stopping it.
+ const int saved=channel;
+ carriedVoice=0;
+ channel=0;
+ const int result=originalVoiceWait();
+ if(!channel)channel=saved;
+ if(logFile&&perf){fprintf(logFile,"voicecut previous_wait handle=%d result=%d\n",saved,result);fflush(logFile);}
+ return result;
 }
 static void __cdecl VoiceCutStop(){
  const int h=*(int*)0x569618;
  const bool automatic=AutoOn();
- // A pending skip of read text (including Caps Lock) can coexist with a real click on unread text.
- const bool skipping=fcLoading||flowFast.value||*(int*)0x494894;
+ const bool skipping=VoiceCutSkipping();
  bool manual=false;
  bool keep=false;
  if(h&&!VoiceCut()&&!automatic&&!skipping&&!blOpen&&VoiceCutDialogue()){
@@ -64,6 +94,7 @@ static void __cdecl VoiceCutStop(){
   fprintf(logFile,"voicecut enabled=%d handle=%d keep=%d auto=%d skip=%d manual=%d\n",int(VoiceCut()),h,int(keep),int(automatic),int(skipping),int(manual));
   fflush(logFile);
  }
+ carriedVoice=keep?h:0;
  if(!keep){originalVoiceStop();return;}
  // Retain the live channel. The next voice takes it over in 0x4332c0.
  // Keep $voice_stop's volume reset and VM result. The script still dispatches VOICE_END.
