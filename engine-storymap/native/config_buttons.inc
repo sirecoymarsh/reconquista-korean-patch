@@ -3,9 +3,78 @@
 //   「기록 점프: 묻기 / 바로」 (318,574, where the 연표 look button was; 11-25, the user: 「두번 다시 묻지 않아도 옵션에서 다시
 //   묻게 할 수 있어?」): the 기록's 「이 대사로 돌아갈까요?」 on or off (backlog.inc, backlog.ini).
 static bool BacklogAsks();static void BacklogSetAsks(bool);   // backlog.inc
+// Ordinary PAUSE only. Replay, sample voices, auto, skip and scripted stops use the original handler.
+static void (__cdecl *originalVoiceStop)();
+static bool VoiceCutRead(){
+ const std::wstring path=std::wstring(root)+L"\\voicecut.ini";
+ return GetPrivateProfileIntW(L"voice",L"cut",1,path.c_str())!=0;
+}
+static bool& VoiceCut(){
+ static bool enabled=VoiceCutRead();
+ return enabled;
+}
+static const wchar_t* VoiceCutLabel(){
+ return VoiceCut()?L"보이스컷 ON  ·  끊기":L"보이스컷 OFF  ·  계속 듣기";
+}
+static void ToggleVoiceCut(){
+ bool next=!VoiceCut();
+ const std::wstring path=std::wstring(root)+L"\\voicecut.ini";
+ const std::wstring tmp=path+L"."+std::to_wstring(GetCurrentProcessId())+L".tmp";
+ HANDLE f=CreateFileW(tmp.c_str(),GENERIC_WRITE,0,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr);
+ bool ok=false;
+ if(f!=INVALID_HANDLE_VALUE){
+  const char* data=next?"[voice]\r\ncut=1\r\n":"[voice]\r\ncut=0\r\n";
+  DWORD size=DWORD(strlen(data)),written=0;
+  ok=WriteFile(f,data,size,&written,nullptr)&&written==size&&FlushFileBuffers(f);
+  ok=CloseHandle(f)&&ok;
+  if(ok)ok=MoveFileExW(tmp.c_str(),path.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)!=FALSE;
+  if(!ok)DeleteFileW(tmp.c_str());
+ }
+ if(!ok){MessageBoxW(Game(),L"보이스컷 설정을 저장하지 못했습니다.",TITLE_KO,MB_OK|MB_ICONERROR);return;}
+ VoiceCut()=next;
+ if(logFile&&perf){fprintf(logFile,"voicecut setting=%d\n",int(next));fflush(logFile);}
+}
+// The two 1.4 editions use the same console.mjo PAUSE. Verify its instruction and following VOICE_END.
+static bool VoiceCutDialogue(){
+ const auto task=*(const uintptr_t**)0x56e1a4;
+ if(!task||!*task)return false;
+ const uintptr_t ip=*task,script=((uintptr_t(__cdecl*)(uintptr_t))0x40a640)(ip);
+ if(!script)return false;
+ const uintptr_t offset=ip-*(const uintptr_t*)(script+0xa4);
+ static const unsigned char stopAndEnd[]={
+  0x3a,0x08,0x89,0x07, 0x35,0x08,0x69,0xed,0xd6,0x05,0,0,
+  0x3a,0x08,0x8a,0x07, 0x01,0x08,0x0a,0,'V','O','I','C','E','_','E','N','D',0};
+ return offset==0xd2b9&&*(const uint32_t*)(script+0x90)>=offset+sizeof(stopAndEnd)-12
+     &&memcmp((const void*)(ip-12),stopAndEnd,sizeof(stopAndEnd))==0;
+}
+static void __cdecl VoiceCutStop(){
+ const int h=*(int*)0x569618;
+ const bool automatic=AutoOn();
+ // A pending skip of read text (including Caps Lock) can coexist with a real click on unread text.
+ const bool skipping=fcLoading||flowFast.value||*(int*)0x494894;
+ bool manual=false;
+ bool keep=false;
+ if(h&&!VoiceCut()&&!automatic&&!skipping&&!blOpen&&VoiceCutDialogue()){
+  const auto ret=VarOf(0xcaceeb7fu),sel=VarOf(0x405ba90fu),force=VarOf(0x47c73c5du);
+  // lclick, mclick and forward scroll all submit (2,-1). Menu commands have their own ids.
+  manual=sel&&sel->value==2&&ret&&ret->value==-1&&(!force||!force->value);
+  keep=manual&&((int(__cdecl*)(int))0x447bd0)(h)==1;
+ }
+ if(logFile&&perf&&h){
+  fprintf(logFile,"voicecut enabled=%d handle=%d keep=%d auto=%d skip=%d manual=%d\n",int(VoiceCut()),h,int(keep),int(automatic),int(skipping),int(manual));
+  fflush(logFile);
+ }
+ if(!keep){originalVoiceStop();return;}
+ // Retain the live channel. The next voice takes it over in 0x4332c0.
+ // Keep $voice_stop's volume reset and VM result. The script still dispatches VOICE_END.
+ *(int*)0x47f78c=1000;
+ ((void(__cdecl*)(int))0x41c760)(0);
+}
+
 struct ConfigButton{UINT id;int x,y,w,h;const wchar_t*(*label)();bool(*lit)();void(*press)();HWND hwnd;WNDPROC old;HFONT lastFont;};
 static const wchar_t* BacklogAskLabel(){return BacklogAsks()?L"기록 점프: 묻고 가기":L"기록 점프: 바로 가기";}
 static ConfigButton configButtons[]={
+ {0x7e49,126,574,165,24,VoiceCutLabel,[]{return VoiceCut();},ToggleVoiceCut,nullptr,nullptr,nullptr},
  {0x7e43,510,574,165,24,[]{return L"이야기 흐름";},[]{return false;},nullptr,nullptr,nullptr,nullptr},
  {0x7e48,318,574,165,24,BacklogAskLabel,[]{return BacklogAsks();},[]{BacklogSetAsks(!BacklogAsks());},nullptr,nullptr,nullptr},
 };
